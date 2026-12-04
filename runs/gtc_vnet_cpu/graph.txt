@@ -1,0 +1,128 @@
+--- core 0
+beta (weight of the physics prior) = 2.110; edges kept 1944; share of the weight on prior edges 0.718
+strongest non-self edges (source -> target: weight, prior?)
+        msl -> sp        0.543 P
+     q_h100 -> q100      0.539 P
+     q_h500 -> q500      0.493 P
+     q_h700 -> q700      0.462 P
+      q_h50 -> q50       0.422 P
+     q_h850 -> q850      0.419 P
+     T_h200 -> t200      0.413 P
+    u_adv50 -> u50       0.397 P
+     T_h925 -> T_h1000   0.372 P
+    v_adv50 -> v50       0.354 P
+     q_h400 -> q400      0.350 P
+      z1000 -> msl       0.338 P
+     T_h100 -> t100      0.337 P
+   v_adv500 -> v500      0.316 P
+     q_h300 -> q300      0.312 P
+   v_adv250 -> v250      0.311 P
+     q_h700 -> q_h600    0.292 P
+        t2m -> skt       0.291 P
+     T_h850 -> t850      0.290 P
+   v_adv700 -> v700      0.285 P
+       tisr -> skt       0.282 P
+  v_frc1000 -> v1000     0.280 P
+   v_adv600 -> v600      0.277 P
+        u50 -> u_adv50   0.277 P
+   v_adv925 -> v925      0.277 P
+input weight of the state nodes from the physical-term nodes, by variable
+  z        0.151
+  q        0.806
+  t        0.607
+  u        0.739
+  v        0.731
+  surface  0.393
+--- core 1
+beta (weight of the physics prior) = 2.193; edges kept 1944; share of the weight on prior edges 0.746
+strongest non-self edges (source -> target: weight, prior?)
+      z1000 -> msl       0.608 P
+      z1000 -> z925      0.413 P
+     q_h100 -> q100      0.385 P
+      z1000 -> sp        0.365 P
+   v_adv500 -> v500      0.344 P
+     T_h925 -> T_h1000   0.343 P
+       v500 -> u_frc500  0.343 P
+     T_h250 -> t250      0.340 P
+        msl -> sp        0.336 P
+      q_h50 -> q50       0.333 P
+     T_h700 -> t700      0.327 P
+       z700 -> z600      0.320 P
+    u_frc50 -> u50       0.316 P
+     q_h925 -> q925      0.309 P
+   u_frc925 -> u925      0.308 P
+      z1000 -> v_frc1000 0.307 P
+   v_adv600 -> v600      0.298 P
+   v_adv200 -> v200      0.298 P
+   u_frc850 -> u850      0.297 P
+       z700 -> z850      0.297 P
+   v_adv700 -> v700      0.296 P
+       u925 -> v_adv925  0.295 P
+   u_adv200 -> u200      0.294 P
+     T_h200 -> t200      0.292 P
+   v_adv250 -> v250      0.291 P
+input weight of the state nodes from the physical-term nodes, by variable
+  z        0.258
+  q        0.640
+  t        0.623
+  u        0.687
+  v        0.655
+  surface  0.531
+--- cover by variable at days 1 / 5 / 10: readout S (weight of each core's world), own-world share of C, expected error std, sync (factor per day on a difference between the worlds; below 1 they are held together)
+- level 0: total wavenumbers above 10 (detail)
+  z        day  1  S 0.477 0.523   C diag 0.598 0.659   sigma 0.399   sync 0.196
+  z        day  5  S 0.568 0.432   C diag 0.668 0.590   sigma 0.584   sync 0.198
+  z        day 10  S 0.579 0.421   C diag 0.676 0.583   sigma 0.607   sync 0.199
+  q        day  1  S 0.545 0.455   C diag 0.647 0.604   sigma 0.769   sync 0.169
+  q        day  5  S 0.515 0.485   C diag 0.620 0.605   sigma 1.116   sync 0.161
+  q        day 10  S 0.517 0.483   C diag 0.621 0.603   sigma 1.154   sync 0.161
+  t        day  1  S 0.500 0.500   C diag 0.608 0.579   sigma 0.518   sync 0.124
+  t        day  5  S 0.576 0.424   C diag 0.674 0.520   sigma 0.699   sync 0.129
+  t        day 10  S 0.579 0.421   C diag 0.677 0.517   sigma 0.709   sync 0.129
+  u        day  1  S 0.387 0.613   C diag 0.498 0.697   sigma 0.644   sync 0.127
+  u        day  5  S 0.646 0.354   C diag 0.714 0.489   sigma 0.853   sync 0.138
+  u        day 10  S 0.654 0.346   C diag 0.721 0.483   sigma 0.861   sync 0.138
+  v        day  1  S 0.401 0.599   C diag 0.559 0.646   sigma 0.548   sync 0.115
+  v        day  5  S 0.480 0.520   C diag 0.615 0.577   sigma 0.658   sync 0.107
+  v        day 10  S 0.481 0.519   C diag 0.616 0.576   sigma 0.659   sync 0.107
+  surface  day  1  S 0.440 0.560   C diag 0.563 0.676   sigma 0.609   sync 0.186
+  surface  day  5  S 0.560 0.440   C diag 0.602 0.565   sigma 0.899   sync 0.124
+  surface  day 10  S 0.568 0.432   C diag 0.604 0.558   sigma 0.931   sync 0.119
+- level 1: total wavenumbers above 5 up to 10
+  z        day  1  S 0.505 0.495   C diag 0.637 0.652   sigma 0.598   sync 0.184
+  z        day  5  S 0.457 0.543   C diag 0.597 0.674   sigma 0.824   sync 0.186
+  z        day 10  S 0.469 0.531   C diag 0.608 0.666   sigma 0.852   sync 0.189
+  q        day  1  S 0.533 0.467   C diag 0.743 0.557   sigma 0.512   sync 0.234
+  q        day  5  S 0.571 0.429   C diag 0.748 0.570   sigma 0.786   sync 0.247
+  q        day 10  S 0.584 0.416   C diag 0.753 0.565   sigma 0.858   sync 0.247
+  t        day  1  S 0.236 0.764   C diag 0.397 0.843   sigma 0.440   sync 0.214
+  t        day  5  S 0.693 0.307   C diag 0.768 0.593   sigma 0.831   sync 0.335
+  t        day 10  S 0.778 0.222   C diag 0.838 0.544   sigma 1.009   sync 0.359
+  u        day  1  S 0.175 0.825   C diag 0.387 0.930   sigma 0.486   sync 0.251
+  u        day  5  S 0.850 0.150   C diag 0.898 0.510   sigma 0.831   sync 0.388
+  u        day 10  S 0.879 0.121   C diag 0.918 0.493   sigma 1.067   sync 0.392
+  v        day  1  S 0.039 0.961   C diag 0.269 0.975   sigma 0.486   sync 0.161
+  v        day  5  S 0.465 0.535   C diag 0.591 0.662   sigma 0.699   sync 0.176
+  v        day 10  S 0.496 0.504   C diag 0.615 0.639   sigma 0.716   sync 0.177
+  surface  day  1  S 0.340 0.660   C diag 0.441 0.778   sigma 0.510   sync 0.175
+  surface  day  5  S 0.433 0.567   C diag 0.519 0.747   sigma 0.810   sync 0.211
+  surface  day 10  S 0.464 0.536   C diag 0.544 0.731   sigma 1.056   sync 0.221
+- level 2: total wavenumber <= 5, the low-resolution world
+  z        day  1  S 0.503 0.497   C diag 0.756 0.644   sigma 0.425   sync 0.376
+  z        day  5  S 0.501 0.499   C diag 0.742 0.632   sigma 0.984   sync 0.392
+  z        day 10  S 0.473 0.527   C diag 0.728 0.655   sigma 1.793   sync 0.402
+  q        day  1  S 0.447 0.553   C diag 0.745 0.701   sigma 0.297   sync 0.456
+  q        day  5  S 0.564 0.436   C diag 0.804 0.607   sigma 0.721   sync 0.437
+  q        day 10  S 0.603 0.397   C diag 0.820 0.577   sigma 1.298   sync 0.423
+  t        day  1  S 0.447 0.553   C diag 0.747 0.757   sigma 0.303   sync 0.570
+  t        day  5  S 0.522 0.478   C diag 0.749 0.750   sigma 0.798   sync 0.576
+  t        day 10  S 0.633 0.367   C diag 0.794 0.708   sigma 1.730   sync 0.581
+  u        day  1  S 0.358 0.642   C diag 0.751 0.890   sigma 0.259   sync 0.671
+  u        day  5  S 0.836 0.164   C diag 0.951 0.629   sigma 0.648   sync 0.658
+  u        day 10  S 0.961 0.039   C diag 0.981 0.590   sigma 1.276   sync 0.650
+  v        day  1  S 0.219 0.781   C diag 0.762 0.861   sigma 0.261   sync 0.316
+  v        day  5  S 0.751 0.249   C diag 0.925 0.458   sigma 0.356   sync 0.264
+  v        day 10  S 0.789 0.211   C diag 0.934 0.440   sigma 0.398   sync 0.255
+  surface  day  1  S 0.387 0.613   C diag 0.628 0.757   sigma 0.334   sync 0.394
+  surface  day  5  S 0.562 0.438   C diag 0.729 0.611   sigma 0.711   sync 0.362
+  surface  day 10  S 0.605 0.395   C diag 0.734 0.584   sigma 1.301   sync 0.335
