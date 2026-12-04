@@ -1,0 +1,74 @@
+--- core 0
+most read (out-strength): [('q_h850', 3.7297), ('q_h700', 3.604), ('q_h400', 2.8897), ('T_h700', 2.582), ('q_h100', 2.3363), ('u850', 2.319), ('u_adv250', 2.2636), ('q925', 2.1774)]
+sources of information (PageRank towards what a node reads): [('q_h700', 0.0209), ('q_h850', 0.0207), ('u_adv250', 0.0187), ('q_h400', 0.0185), ('u850', 0.0171), ('u_frc925', 0.0148), ('u_adv500', 0.0139), ('q_h300', 0.0129)]
+sinks of information (PageRank along the edges): [('t2m', 0.0165), ('skt', 0.014), ('t500', 0.0107), ('t600', 0.0107), ('u_frc500', 0.0106), ('u_frc400', 0.01), ('u_frc300', 0.0098), ('t400', 0.0096)]
+hubs: [('q_h700', 0.056), ('q_h850', 0.0554), ('q_h400', 0.0399), ('T_h700', 0.0321), ('q_h500', 0.0266)]  authorities: [('q700', 0.0257), ('q1000', 0.0243), ('tcwv', 0.0241), ('q850', 0.0205), ('q600', 0.0197)]
+read-by strength: max 3.73, median 0.83, the top 10% of the nodes hold 23%; never read by another node: []
+graph      edges  recip  clustering  mean path  diameter  connected  pairs within 1/2/4/8 rounds
+  learned   1938  0.298  0.170       2.59         6       1.000      0.07 / 0.46 / 0.99 / 1.00
+  prior      679  0.660  0.007       6.56        17       0.994      0.03 / 0.09 / 0.30 / 0.73
+  random    1925  0.079  0.138       2.30         4       1.000      0.07 / 0.62 / 1.00 / 1.00
+small world: clustering 1.2 x and mean path 1.12 x the random graph's
+modularity Q: {'found': 0.399, 'variable': 0.361, 'level': 0.352, 'band': 0.448}  assortativity: {'variable': 0.456, 'level': 0.382, 'band': 0.598}
+  the physics prior alone: Q {'variable': 0.465, 'level': 0.476, 'band': 0.606}  assortativity: {'variable': 0.591, 'level': 0.518, 'band': 0.816}
+  community 0 (57 nodes): variables {'t': 14, 'q': 13, 'v': 11, 'u': 11, 'z': 4, 'surface': 4}; levels {'700-1000 hPa': 49, '400-600 hPa': 4, 'surface': 4}
+  community 1 (41 nodes): variables {'q': 12, 'u': 11, 'v': 8, 't': 8, 'z': 2}; levels {'400-600 hPa': 34, '150-300 hPa': 7}
+  community 2 (33 nodes): variables {'t': 9, 'q': 6, 'v': 6, 'u': 6, 'z': 4, 'surface': 2}; levels {'50-100 hPa': 24, '150-300 hPa': 4, '700-1000 hPa': 3, 'surface': 2}
+  community 3 (31 nodes): variables {'v': 11, 'u': 8, 'q': 5, 't': 5, 'z': 2}; levels {'150-300 hPa': 28, '50-100 hPa': 2, '400-600 hPa': 1}
+--- core 1
+most read (out-strength): [('z1000', 3.2796), ('q_h850', 3.2122), ('v500', 2.2731), ('T_h925', 2.2492), ('T_h700', 2.2347), ('q400', 2.2055), ('q_h400', 2.0773), ('msl', 2.0462)]
+sources of information (PageRank towards what a node reads): [('q_h850', 0.0205), ('z1000', 0.0187), ('q400', 0.0165), ('v500', 0.0159), ('q_h400', 0.0149), ('v_adv700', 0.0138), ('q_h500', 0.0135), ('q_h700', 0.0135)]
+sinks of information (PageRank along the edges): [('t2m', 0.0144), ('t1000', 0.0126), ('skt', 0.0109), ('v1000', 0.0097), ('u1000', 0.0094), ('t50', 0.0092), ('v50', 0.009), ('T_v925', 0.0088)]
+hubs: [('z1000', 0.0321), ('q_h850', 0.022), ('msl', 0.0174), ('T_h925', 0.0168), ('T_h700', 0.0159)]  authorities: [('msl', 0.0148), ('sp', 0.014), ('z925', 0.0124), ('u_frc1000', 0.0116), ('v_frc1000', 0.0112)]
+read-by strength: max 3.28, median 0.84, the top 10% of the nodes hold 21%; never read by another node: []
+graph      edges  recip  clustering  mean path  diameter  connected  pairs within 1/2/4/8 rounds
+  learned   1932  0.304  0.217       2.57         6       1.000      0.07 / 0.44 / 1.00 / 1.00
+  prior      679  0.660  0.007       6.56        17       0.994      0.03 / 0.09 / 0.30 / 0.73
+  random    1925  0.079  0.138       2.30         4       1.000      0.07 / 0.62 / 1.00 / 1.00
+small world: clustering 1.6 x and mean path 1.12 x the random graph's
+modularity Q: {'found': 0.448, 'variable': 0.37, 'level': 0.367, 'band': 0.47}  assortativity: {'variable': 0.464, 'level': 0.398, 'band': 0.628}
+  the physics prior alone: Q {'variable': 0.465, 'level': 0.476, 'band': 0.606}  assortativity: {'variable': 0.591, 'level': 0.518, 'band': 0.816}
+  community 0 (34 nodes): variables {'u': 11, 'v': 10, 'q': 9, 't': 3, 'surface': 1}; levels {'700-1000 hPa': 33, 'surface': 1}
+  community 1 (31 nodes): variables {'t': 11, 'z': 9, 'v': 5, 'surface': 4, 'u': 2}; levels {'700-1000 hPa': 14, '400-600 hPa': 8, '150-300 hPa': 4, 'surface': 4, '50-100 hPa': 1}
+  community 2 (25 nodes): variables {'q': 6, 'v': 6, 't': 6, 'u': 6, 'z': 1}; levels {'50-100 hPa': 25}
+  community 3 (25 nodes): variables {'q': 9, 'v': 6, 'u': 6, 't': 3, 'surface': 1}; levels {'400-600 hPa': 19, '700-1000 hPa': 5, 'surface': 1}
+  community 4 (24 nodes): variables {'u': 7, 'q': 6, 't': 5, 'v': 4, 'z': 2}; levels {'150-300 hPa': 24}
+  community 5 (23 nodes): variables {'t': 8, 'q': 6, 'v': 5, 'u': 4}; levels {'400-600 hPa': 12, '150-300 hPa': 11}
+--- core 2
+most read (out-strength): [('q_h850', 4.5122), ('T_h600', 3.7226), ('q_h500', 2.7328), ('T_h250', 2.7327), ('u_frc850', 2.6941), ('u_frc600', 2.3982), ('v_adv300', 2.0525), ('u_adv250', 1.8929)]
+sources of information (PageRank towards what a node reads): [('q_h850', 0.0291), ('u_frc850', 0.0179), ('T_h250', 0.0165), ('u_frc600', 0.0161), ('q_h500', 0.0154), ('v_adv300', 0.0152), ('u_adv250', 0.014), ('T_h600', 0.0139)]
+sinks of information (PageRank along the edges): [('t1000', 0.0115), ('t50', 0.0111), ('t2m', 0.0111), ('v_frc100', 0.0107), ('v_frc50', 0.0107), ('t100', 0.0105), ('z50', 0.01), ('v50', 0.0099)]
+hubs: [('q_h850', 0.0385), ('q_h500', 0.0244), ('T_h600', 0.0241), ('u_frc850', 0.0222), ('T_h250', 0.0207)]  authorities: [('q850', 0.0129), ('q_h925', 0.0128), ('q500', 0.0125), ('u600', 0.012), ('u_frc700', 0.0114)]
+read-by strength: max 4.51, median 0.81, the top 10% of the nodes hold 23%; never read by another node: []
+graph      edges  recip  clustering  mean path  diameter  connected  pairs within 1/2/4/8 rounds
+  learned   1940  0.274  0.187       2.53         5       1.000      0.07 / 0.48 / 1.00 / 1.00
+  prior      679  0.660  0.007       6.56        17       0.994      0.03 / 0.09 / 0.30 / 0.73
+  random    1925  0.079  0.138       2.30         4       1.000      0.07 / 0.62 / 1.00 / 1.00
+small world: clustering 1.4 x and mean path 1.10 x the random graph's
+modularity Q: {'found': 0.455, 'variable': 0.369, 'level': 0.362, 'band': 0.452}  assortativity: {'variable': 0.467, 'level': 0.393, 'band': 0.602}
+  the physics prior alone: Q {'variable': 0.465, 'level': 0.476, 'band': 0.606}  assortativity: {'variable': 0.591, 'level': 0.518, 'band': 0.816}
+  community 0 (38 nodes): variables {'q': 9, 'v': 9, 't': 9, 'u': 9, 'z': 2}; levels {'150-300 hPa': 38}
+  community 1 (29 nodes): variables {'t': 7, 'q': 6, 'v': 6, 'u': 6, 'z': 2, 'surface': 2}; levels {'700-1000 hPa': 27, 'surface': 2}
+  community 2 (26 nodes): variables {'v': 9, 'u': 9, 'q': 8}; levels {'400-600 hPa': 26}
+  community 3 (26 nodes): variables {'q': 6, 'v': 6, 't': 6, 'u': 6, 'z': 2}; levels {'50-100 hPa': 26}
+  community 4 (24 nodes): variables {'q': 6, 'v': 6, 'u': 6, 't': 4, 'z': 2}; levels {'700-1000 hPa': 24}
+  community 5 (16 nodes): variables {'t': 10, 'z': 3, 'surface': 2, 'q': 1}; levels {'400-600 hPa': 13, 'surface': 2, '700-1000 hPa': 1}
+  community 6 (3 nodes): variables {'surface': 2, 'z': 1}; levels {'surface': 2, '150-300 hPa': 1}
+--- core 3
+most read (out-strength): [('q_h600', 4.4894), ('T_h400', 3.0062), ('T_v400', 2.9703), ('T_h850', 2.9165), ('z1000', 2.5732), ('T_h200', 2.4246), ('t200', 2.3614), ('q700', 2.3122)]
+sources of information (PageRank towards what a node reads): [('q_h600', 0.0276), ('v_adv500', 0.0187), ('T_h200', 0.0176), ('T_h400', 0.0157), ('T_v400', 0.015), ('v_adv600', 0.0142), ('T_h850', 0.0139), ('q_h700', 0.0132)]
+sinks of information (PageRank along the edges): [('t50', 0.0141), ('t1000', 0.0116), ('t925', 0.0105), ('t2m', 0.0104), ('z1000', 0.0098), ('t100', 0.0097), ('T_v50', 0.0095), ('v_frc300', 0.009)]
+hubs: [('q_h600', 0.0587), ('T_h850', 0.0319), ('T_h400', 0.0319), ('T_v400', 0.0317), ('z1000', 0.0261)]  authorities: [('q600', 0.0235), ('q_h700', 0.0205), ('tcwv', 0.0196), ('tisr', 0.0162), ('t2m', 0.0146)]
+read-by strength: max 4.49, median 0.79, the top 10% of the nodes hold 24%; never read by another node: []
+graph      edges  recip  clustering  mean path  diameter  connected  pairs within 1/2/4/8 rounds
+  learned   1933  0.277  0.196       2.56         5       1.000      0.07 / 0.45 / 1.00 / 1.00
+  prior      679  0.660  0.007       6.56        17       0.994      0.03 / 0.09 / 0.30 / 0.73
+  random    1925  0.079  0.138       2.30         4       1.000      0.07 / 0.62 / 1.00 / 1.00
+small world: clustering 1.4 x and mean path 1.11 x the random graph's
+modularity Q: {'found': 0.422, 'variable': 0.359, 'level': 0.362, 'band': 0.446}  assortativity: {'variable': 0.453, 'level': 0.394, 'band': 0.595}
+  the physics prior alone: Q {'variable': 0.465, 'level': 0.476, 'band': 0.606}  assortativity: {'variable': 0.591, 'level': 0.518, 'band': 0.816}
+  community 0 (43 nodes): variables {'v': 13, 'u': 13, 'q': 12, 't': 5}; levels {'150-300 hPa': 23, '400-600 hPa': 19, '700-1000 hPa': 1}
+  community 1 (41 nodes): variables {'t': 19, 'z': 9, 'q': 7, 'surface': 6}; levels {'700-1000 hPa': 16, '400-600 hPa': 14, 'surface': 6, '150-300 hPa': 5}
+  community 2 (37 nodes): variables {'v': 9, 't': 9, 'u': 9, 'q': 8, 'z': 2}; levels {'50-100 hPa': 26, '150-300 hPa': 11}
+  community 3 (22 nodes): variables {'v': 9, 'u': 8, 'q': 3, 'z': 1, 't': 1}; levels {'700-1000 hPa': 22}
+  community 4 (19 nodes): variables {'q': 6, 'u': 6, 'v': 5, 't': 2}; levels {'700-1000 hPa': 13, '400-600 hPa': 6}
