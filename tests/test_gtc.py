@@ -369,14 +369,62 @@ def test_core_network_master_stability():
         return gap, sync_factors(C[-1, 0], torch.full((K,), a, dtype=torch.float64))
 
     gap, fac = run("complete")
-    assert abs(float(fac[0]) - a) < 1e-3 and abs(float(fac[1]) - a * (1 - g)) < 1e-3  # lam = 1 for every difference
+    assert torch.allclose(fac, torch.full_like(fac, a * (1 - g)), atol=1e-3)  # lam = 1 for every difference
     assert float(gap[-1].mean() / gap[-10].mean()) < 1.01  # a cover of bounded width
     gap, ring = run("ring")
-    assert float(ring[1]) > 1  # the slowest difference grows: lam_2 of the ring is too small for this a and g
-    assert abs(float(gap[-1].mean() / gap[-2].mean()) - float(ring[1]) ** 2) < 0.02  # ... at the rate of its factor
+    assert float(ring[0]) > 1  # the slowest difference grows: lam_2 of the ring is too small for this a and g
+    assert abs(float(gap[-1].mean() / gap[-2].mean()) - float(ring[0]) ** 2) < 0.02  # ... at the rate of its factor
     assert float(gap[-1, 0, 4]) > 2 * float(gap[-1, 0, 1])  # opposite cores further apart than neighbours
     _, sw = run("smallworld", shortcuts=0.3)
-    assert float(sw[1]) < float(ring[1])  # shortcuts raise the algebraic connectivity
+    assert float(sw[0]) < float(ring[0])  # shortcuts raise the algebraic connectivity
+
+
+def test_sync_factors_with_unequal_growth():
+    """With the same growth the sync factors are the eigenvalues of C diag(a) besides the shared one; with unequal
+    growth they are taken on the differences themselves, and the shared error turning into a difference is the leak."""
+    from gtc.corenet import core_network, leak, sync_factors
+    from gtc.kalman import NoiseKalman
+    f = NoiseKalman(4, 1, reads=core_network(4, "ring")).double()
+    with torch.no_grad():
+        f.growth.fill_(float(np.log(np.expm1(1.3))))
+        C = f.schedule(3)[2][-1, 0]
+    a = torch.full((4,), 1.3, dtype=torch.float64)
+    lam = torch.linalg.eigvals(C * a).abs().sort(descending=True).values
+    assert abs(float(lam[0]) - 1.3) < 1e-9 and torch.allclose(sync_factors(C, a), lam[1:])
+    assert float(leak(C, a)) < 1e-12
+    I, a = torch.eye(2, dtype=torch.float64), torch.tensor([2.0, 0.5], dtype=torch.float64)
+    assert abs(float(sync_factors(I, a)[0]) - 1.25) < 1e-9  # not 0.5, the second eigenvalue of diag(a)
+    assert abs(float(leak(I, a)) - 0.6) < 1e-9
+    # two cores with gains g and readout s: a difference is multiplied by mean(a) (1 - g0 s1 - g1 s0) for any a
+    g, s = (0.7, 0.4), (0.3, 0.7)
+    C = torch.tensor([[1 - g[0] * s[1], g[0] * s[1]], [g[1] * s[0], 1 - g[1] * s[0]]], dtype=torch.float64)
+    a = torch.tensor([1.4, 0.9], dtype=torch.float64)
+    assert abs(float(sync_factors(C, a)[0]) - 1.15 * (1 - g[0] * s[1] - g[1] * s[0])) < 1e-9
+    e = C @ a  # a shared error of 1 after a day: the leak is half its difference over its mean
+    assert abs(float(leak(C, a)) - float((e[0] - e[1]).abs() / e.sum())) < 1e-12
+
+
+def test_stats_cache_follows_its_data(tmp_path, monkeypatch):
+    """The cached statistics are used again only for the same data directory and training years."""
+    import os
+    from gtc import experiment as E
+    calls = []
+
+    def fake_years(data, years):
+        calls.append((data, list(years)))
+        return {y: None for y in years}
+
+    monkeypatch.setattr(E, "load_years", fake_years)
+    monkeypatch.setattr(E, "stats", lambda tr: tuple(np.full(3, float(sum(tr))) for _ in range(4)))
+    out, d1, d2 = str(tmp_path / "run"), str(tmp_path / "d1"), str(tmp_path / "d2")
+    os.makedirs(out)
+    np.savez(os.path.join(out, "stats.npz"), mean=np.zeros(3), std=np.zeros(3), inc=np.zeros(3), clim=np.zeros(3))
+    m = E.load_stats(d1, out, [2013, 2012])[0]  # a cache without its source: computed again
+    assert len(calls) == 1 and m[0] == 4025
+    assert E.load_stats(d1, out, [2012, 2013])[0][0] == 4025 and len(calls) == 1  # the same source: the cache
+    assert E.load_stats(d1, out, [2012])[0][0] == 2012 and len(calls) == 2  # other years
+    E.load_stats(d2, out, [2012])
+    assert len(calls) == 3  # other data
 
 
 def test_network_measures_on_small_graphs():

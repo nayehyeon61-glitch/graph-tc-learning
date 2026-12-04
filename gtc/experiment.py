@@ -16,14 +16,19 @@ SCORED_DYN = [i for i, c in enumerate(DYN) if c != TISR]  # the 65 scored channe
 
 
 def load_stats(data: str, out: str, train_years: List[int]):
-    """mean, std, inc, clim of the training years, cached in <out>/stats.npz."""
+    """mean, std, inc, clim of the training years, cached in <out>/stats.npz with the data directory and the years
+    they come from. A cache from other data, other years or without that record is computed again, so a reused
+    output directory never trains or scores with the statistics of another split."""
     p = os.path.join(out, "stats.npz")
+    src, years = os.path.realpath(data), sorted(int(y) for y in train_years)
     if os.path.exists(p):
         s = np.load(p)
-        return s["mean"], s["std"], s["inc"], s["clim"]
-    mean, std, inc, clim = stats(load_years(data, train_years))
+        if "data" in s.files and "years" in s.files and str(s["data"]) == src and s["years"].tolist() == years:
+            return s["mean"], s["std"], s["inc"], s["clim"]
+        print(f"{p} is not from {src} {years}: computing the statistics again", flush=True)
+    mean, std, inc, clim = stats(load_years(data, years))
     os.makedirs(out, exist_ok=True)
-    np.savez(p, mean=mean, std=std, inc=inc, clim=clim)
+    np.savez(p, mean=mean, std=std, inc=inc, clim=clim, data=np.array(src), years=np.array(years))
     return mean, std, inc, clim
 
 

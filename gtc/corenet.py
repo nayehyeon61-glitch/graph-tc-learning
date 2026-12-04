@@ -21,6 +21,10 @@ eigenvalues of L, the dynamics only through a and g. All cores reading all (``co
 difference: all worlds are held equally. On a sparse network the smallest eigenvalue lam_2 (the algebraic
 connectivity) is small: neighbours stay close while cores far apart on the network drift apart, a graded family of
 worlds; a few shortcuts (``smallworld``) raise lam_2 again. The predicted world is always read from all the cores.
+
+The learned filter has its own growth a_k for every core. Then ``sync_factors`` takes the day's error map on the
+differences themselves, and ``leak`` measures how much of what the worlds share the unequal growth turns into a
+difference every day.
 """
 
 import torch
@@ -50,10 +54,32 @@ def core_network(K: int, kind: str = "complete", shortcuts: float = 0.0, seed: i
     raise ValueError(kind)
 
 
+def difference_basis(K: int, dtype=None, device=None) -> torch.Tensor:
+    """(K, K - 1): an orthonormal basis of the differences between the worlds (the vectors whose entries sum to 0)."""
+    X = torch.eye(K, dtype=dtype, device=device) - 1.0 / K
+    return torch.linalg.qr(X[:, :K - 1])[0]
+
+
 def sync_factors(C: torch.Tensor, a: torch.Tensor) -> torch.Tensor:
-    """(..., K): the factors by which one day (forecast, then analysis) multiplies the errors of the worlds, the
-    magnitudes of the eigenvalues of C diag(a), largest first. C (..., K, K) the coupling, a (..., K) the growth.
-    The first belongs to what the worlds share; the others to their differences: below 1 the analysis pulls the
-    worlds together faster than the forecast drives them apart."""
-    lam = torch.linalg.eigvals(C * a[..., None, :]).abs()
-    return lam.sort(-1, descending=True).values
+    """(..., K - 1): the factors by which one day (forecast, then analysis) multiplies a difference between the
+    worlds, largest first: the magnitudes of the eigenvalues of the day's error map C diag(a) taken on the
+    differences, U^T C diag(a) U with U = difference_basis(K). C (..., K, K) the coupling, a (..., K) the growth.
+    Below 1 the analysis pulls the worlds together faster than the forecast drives them apart.
+
+    With the same growth in every core the shared error (all worlds equal) is an eigenvector of C diag(a) (the rows
+    of C sum to 1), and these are its other eigenvalues, the master stability factors a (1 - g lam). With unequal
+    growth the eigenvalues of C diag(a) no longer split into shared and difference modes (identity coupling,
+    a = (2, 0.5): eigenvalues 2 and 0.5, while a difference is multiplied by 1.25), and a shared error also turns
+    into a difference every day: see ``leak``."""
+    U = difference_basis(C.shape[-1], C.dtype, C.device)
+    M = U.mT @ (C * a[..., None, :]) @ U
+    return torch.linalg.eigvals(M).abs().sort(-1, descending=True).values
+
+
+def leak(C: torch.Tensor, a: torch.Tensor) -> torch.Tensor:
+    """(...): how much of an error that all the worlds share becomes a difference between them in one day: the
+    spread (root mean square about the mean) of C diag(a) 1 relative to its mean. 0 when every core has the same
+    growth; then a cover is set by the noise and the sync factors alone."""
+    e = (C @ a[..., None])[..., 0]
+    m = e.mean(-1, keepdim=True)
+    return (e - m).pow(2).mean(-1).sqrt() / m[..., 0].abs()

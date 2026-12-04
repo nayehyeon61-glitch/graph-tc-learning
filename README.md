@@ -135,7 +135,9 @@ x   = (I − G L) w,   L = I − W              L: core network의 graph Laplaci
 
 core k는 자기가 읽는 세계들만 동화하고(그 세계들에 대한 BLUE), 예측 세계는 언제나 모든 core에서 읽습니다. core가
 2개면 모든 위상이 같습니다. `scripts/export_graph.py`는 학습된 cover의 이 배율을 단계, 채널, 선행일마다 `sync`로
-냅니다(1보다 작으면 그 단계에서 세계들이 묶여 있음).
+냅니다(1보다 작으면 그 단계에서 세계들이 묶여 있음). 학습된 필터는 core마다 오차 성장률 a가 달라서, `sync`는 하루의
+오차 사상 C diag(a)를 세계들의 차이 공간에서 잰 배율이고, 성장률 차이 때문에 공유 오차가 하루에 차이로 새는 몫을
+`leak`로 함께 냅니다(성장률이 같으면 0).
 
 **core 안의 graph (`scripts/analyze_graph.py`).** 학습된 162 node graph를 방향 있는 가중 network로 보고 잽니다:
 많이 읽히는 node와 정보의 원천과 종착(PageRank 양방향, 7.4절), hub와 authority(7.5절), 상호성(7.10절), 군집

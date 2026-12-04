@@ -13,9 +13,10 @@ A cover of K cores (train.py --cores K): the same files per core (``graph_edges_
   cover.csv           per level of the V, channel and lead day: the readout S (weight of every core's world in the
                       predicted world) and the graph between the cores C (row k: what core k goes on from); with
                       the Kalman graph also sigma, the error std the filter expects of the predicted world at that
-                      level (increment units), and sync, the factor by which a day multiplies a difference between
-                      the worlds (gtc/corenet.py; below 1 the worlds are held together). Level 0 is the detail above
-                      total wavenumber 10, the last one the low-resolution world (gtc/vnet.py).
+                      level (increment units), sync, the largest factor by which a day multiplies a difference
+                      between the worlds (gtc/corenet.py; below 1 the worlds are held together), and leak, how much
+                      of an error the worlds share the cores' unequal growth turns into a difference in a day. Level 0
+                      is the detail above total wavenumber 10, the last one the low-resolution world (gtc/vnet.py).
 """
 
 import os
@@ -25,7 +26,7 @@ import numpy as np
 import torch
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from gtc.corenet import core_network, sync_factors  # noqa: E402
+from gtc.corenet import core_network, leak, sync_factors  # noqa: E402
 from gtc.graph import NODE_NAMES, N_STATE, CoreGraph  # noqa: E402
 from gtc.kalman import NoiseKalman  # noqa: E402
 from gtc.operator import PARTS  # noqa: E402
@@ -57,27 +58,30 @@ def main(path: str):
         flt.load_state_dict({k[len("filter."):]: v for k, v in ck["state"].items() if k.startswith("filter.")})
         with torch.no_grad():  # the forecast without the mixed noise; (D, n, K), (D, n, K, K), (D, n), n = J x 66
             _, S, C, var, _ = flt.schedule(D)
-            # per day: how the analysis and the growth of the errors multiply a difference between the worlds
-            sync = sync_factors(C, torch.nn.functional.softplus(flt.growth))[..., 1].numpy()  # (D, n)
+            # per day: how the analysis and the growth of the errors multiply a difference between the worlds, and
+            # how much of a shared error the unequal growth of the cores turns into a difference
+            a = torch.nn.functional.softplus(flt.growth)
+            sync, lk = sync_factors(C, a)[..., 0].numpy(), leak(C, a).numpy()  # (D, n)
             S, C, var = S.numpy(), C.numpy(), var.numpy()
     else:
         S = torch.softmax(ck["state"]["readout"], -1).expand(D, -1, -1).numpy()
         C = torch.softmax(ck["state"]["coupling"], -1).expand(D, -1, -1, -1).numpy()
-        var = sync = None
+        var = sync = lk = None
     with open(os.path.join(os.path.dirname(path), "cover.csv"), "w") as f:
         f.write("level,channel,day," + ",".join(f"S_core{k}" for k in range(K)) + ","
                 + ",".join(f"C_core{k}_from_core{l}" for k in range(K) for l in range(K))
-                + (",sigma,sync" if var is not None else "") + "\n")
+                + (",sigma,sync,leak" if var is not None else "") + "\n")
         for j in range(J):
             for i in range(N_STATE):
                 n = j * N_STATE + i
                 for d in range(D):
                     f.write(f"{j},{NODE_NAMES[i]},{d + 1}," + ",".join(f"{v:.4f}" for v in S[d, n]) + ","
                             + ",".join(f"{v:.4f}" for v in C[d, n].ravel())
-                            + (f",{np.sqrt(var[d, n]):.4f},{sync[d, n]:.4f}" if var is not None else "") + "\n")
+                            + (f",{np.sqrt(var[d, n]):.4f},{sync[d, n]:.4f},{lk[d, n]:.4f}" if var is not None else "") + "\n")
     print("--- cover by variable at days 1 / 5 / 10: readout S (weight of each core's world), own-world share of C"
           + (", expected error std, sync (factor per day on a difference between the worlds; below 1 they are "
-             "held together)" if var is not None else ""))
+             "held together), leak (share of a shared error that unequal growth makes a difference in a day)"
+             if var is not None else ""))
     T = [21 >> j for j in range(J + 1)]  # gtc/vnet.py on the 64 x 32 grid: total wavenumbers 21, 10, 5, 2
     for j in range(J):
         if J > 1:
@@ -89,7 +93,7 @@ def main(path: str):
                 print(f"  {v:8s} day {d + 1:2d}  S " + " ".join(f"{x:.3f}" for x in S[d][rows].mean(0))
                       + "   C diag " + " ".join(f"{C[d][rows][:, k, k].mean():.3f}" for k in range(K))
                       + (f"   sigma {np.sqrt(var[d][rows]).mean():.3f}   sync {sync[d][rows].mean():.3f}"
-                         if var is not None else ""))
+                         f"   leak {lk[d][rows].mean():.3f}" if var is not None else ""))
 
 
 def export(ck: dict, prefix: str, tag: str):
