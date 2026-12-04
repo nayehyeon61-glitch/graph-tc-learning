@@ -1,0 +1,181 @@
+"""The graph tendency core: dx/dt = f(x) where f is a GNN over the core graph (gtc/graph.py), integrated by one Heun
+step per day, as the tendency core of physical_guide_flowmatching (pgcfm/dyncore.py DynCore with one step = one
+day, docs/kai_tendency.md).
+
+At every grid point the 162 nodes (66 state channels, 96 physical terms G(x)) carry a hidden vector of ``width``
+channels. One processor layer is
+    1. core-graph message passing (PyTorch Geometric MessagePassing, ``CoreGraphConv``): node i gathers
+       sum_j A_ij W h_j over the learned graph A, at every grid point;
+    2. spatial mixing on the sphere: a depthwise k x k convolution of every node's field (longitude periodic,
+       latitude reflected; weights shared across nodes) followed by a pointwise MLP.
+Both are pre-norm residual blocks, modulated per node by the node's embedding (FiLM from the feature matrix E),
+so the shared weights act differently on each core. The head reads the state nodes only: their output, times the
+daily increment std of the channel, is the tendency. The head starts at zero (persistence).
+"""
+
+import math
+from dataclasses import dataclass, asdict
+from typing import Optional
+
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+import torch.utils.checkpoint
+from torch_geometric.nn import MessagePassing
+
+from . import contract
+from .graph import N_NODES, N_STATE, CoreGraph
+from .operator import N_TERMS, PhysicalTerms
+
+TISR_DYN = contract.DYNAMIC_CHANNELS.index(contract.CHANNEL_INDEX["tisr"])
+N_CTX = 6  # orography, land-sea mask, sin / cos latitude, sin / cos day of year
+
+
+@dataclass
+class GraphCoreConfig:
+    width: int = 16          # hidden channels per node and grid point
+    layers: int = 4          # processor layers
+    emb: int = 32            # columns of the learnable feature matrix E
+    topk: int = 12           # sources kept per target node
+    graph: str = "learned"   # learned | prior (only the physics prior edges)
+    kernel: int = 5          # spatial stencil
+    gterms: bool = True      # False: the 96 term nodes get zero input (control without the physical terms)
+
+
+class CoreGraphConv(MessagePassing):
+    """out_i = sum_j A_ij (W h_j) on the core graph, for every grid point at once.
+
+    h is (N, ..., F): node dimension first, any number of point dimensions (batch, lat, lon), features last. With
+    a sparse adjacency (torch.sparse, [target, source]) the fused ``message_and_aggregate`` runs one sparse matmul
+    over all points; with an edge_index it materializes one message per edge (same numbers, used by the tests)."""
+
+    def __init__(self, width: int):
+        super().__init__(aggr="add", node_dim=0)
+        self.lin = nn.Linear(width, width, bias=False)
+
+    def forward(self, h: torch.Tensor, edge_index: torch.Tensor, edge_weight: torch.Tensor,
+                fused: bool = True) -> torch.Tensor:
+        x = self.lin(h)
+        n = x.shape[0]
+        if fused:
+            adj = torch.sparse_coo_tensor(edge_index.flip(0), edge_weight, (n, n))
+            return self.propagate(adj, x=x.reshape(n, -1), edge_weight=None).view_as(x)
+        return self.propagate(edge_index, x=x, edge_weight=edge_weight, size=(n, n))
+
+    def message(self, x_j: torch.Tensor, edge_weight: torch.Tensor) -> torch.Tensor:
+        return edge_weight.view(-1, *([1] * (x_j.dim() - 1))) * x_j
+
+    def message_and_aggregate(self, adj_t, x: torch.Tensor, edge_weight: Optional[torch.Tensor] = None) -> torch.Tensor:
+        return torch.sparse.mm(adj_t, x)  # the weights are the values of adj_t
+
+
+def sphere_pad(x: torch.Tensor, p: int) -> torch.Tensor:
+    """(..., H, W): longitude periodic, latitude reflected."""
+    return F.pad(F.pad(x, (p, p, 0, 0), mode="circular"), (0, 0, p, p), mode="reflect")
+
+
+class Layer(nn.Module):
+    def __init__(self, cfg: GraphCoreConfig):
+        super().__init__()
+        w = cfg.width
+        self.n1, self.n2 = nn.LayerNorm(w, elementwise_affine=False), nn.LayerNorm(w, elementwise_affine=False)
+        self.film = nn.Linear(cfg.emb, 4 * w)  # per-node scale and shift of both blocks
+        nn.init.zeros_(self.film.weight)
+        nn.init.zeros_(self.film.bias)
+        self.conv = CoreGraphConv(w)
+        self.g_out = nn.Linear(w, w)
+        self.k = cfg.kernel
+        self.dw = nn.Conv2d(w, w, cfg.kernel, groups=w)
+        self.mlp = nn.Sequential(nn.Linear(w, 2 * w), nn.SiLU(), nn.Linear(2 * w, w))
+
+    def forward(self, h, emb, edge_index, edge_weight):
+        """h (N, B, H, W, F), emb (N, E)."""
+        N, B, H, W, Fw = h.shape
+        s1, b1, s2, b2 = self.film(emb).view(N, 1, 1, 1, 4 * Fw).chunk(4, -1)
+        u = self.n1(h) * (1 + s1) + b1
+        h = h + self.g_out(F.silu(self.conv(u, edge_index, edge_weight)))
+        u = self.n2(h) * (1 + s2) + b2
+        u = u.permute(0, 1, 4, 2, 3).reshape(N * B, Fw, H, W)
+        u = self.dw(sphere_pad(u, self.k // 2)).view(N, B, Fw, H, W).permute(0, 1, 3, 4, 2)
+        return h + self.mlp(u)
+
+
+class GraphTendencyNet(nn.Module):
+    """f(x, G(x), context) -> normalized one-day tendency of the 66 state channels (before the increment scale)."""
+
+    def __init__(self, cfg: GraphCoreConfig):
+        super().__init__()
+        self.cfg = cfg
+        w = cfg.width
+        self.graph = CoreGraph(cfg.emb, cfg.topk, cfg.graph)
+        self.val = nn.Linear(1, w)           # the node's own value at the point
+        self.ctx = nn.Linear(N_CTX, w)       # what every node sees at the point
+        self.node = nn.Linear(cfg.emb, w)    # node identity from the feature matrix
+        self.layers = nn.ModuleList(Layer(cfg) for _ in range(cfg.layers))
+        self.n_out = nn.LayerNorm(w)
+        self.head = nn.Linear(w, 1)
+        nn.init.zeros_(self.head.weight)
+        nn.init.zeros_(self.head.bias)
+        self.grad_ckpt = False
+
+    def forward(self, x: torch.Tensor, g: torch.Tensor, ctx: torch.Tensor) -> torch.Tensor:
+        """x (B, 66, H, W), g (B, 96, H, W), ctx (B, 6, H, W) -> (B, 66, H, W)."""
+        if not self.cfg.gterms:
+            g = torch.zeros_like(g)
+        v = torch.cat([x, g], 1).permute(1, 0, 2, 3)[..., None]  # (N, B, H, W, 1)
+        emb = self.graph.emb
+        h = self.val(v) + self.ctx(ctx.permute(0, 2, 3, 1))[None] + self.node(emb).view(N_NODES, 1, 1, 1, -1)
+        edge_index, edge_weight = self.graph()
+        for layer in self.layers:
+            if self.grad_ckpt and torch.is_grad_enabled():
+                h = torch.utils.checkpoint.checkpoint(layer, h, emb, edge_index, edge_weight, use_reentrant=False)
+            else:
+                h = layer(h, emb, edge_index, edge_weight)
+        out = self.head(self.n_out(h[:N_STATE]))[..., 0]  # (66, B, H, W)
+        return out.permute(1, 0, 2, 3)
+
+
+class GraphTendencyCore(nn.Module):
+    """x_{d+1} = Heun(f, x_d, 1 day); tisr is a forcing taken from the data; G(x) evaluated once per day."""
+
+    def __init__(self, cfg: GraphCoreConfig, terms: PhysicalTerms, inc_dyn: torch.Tensor, static: torch.Tensor):
+        super().__init__()
+        self.cfg, self.terms = cfg, terms
+        self.net = GraphTendencyNet(cfg)
+        keep = torch.ones(contract.N_DYNAMIC)
+        keep[TISR_DYN] = 0
+        self.register_buffer("scale", (inc_dyn * keep).view(1, -1, 1, 1).float())
+        self.register_buffer("static", static.float())  # (4, H, W): orography, lsm, sin / cos latitude
+        self.register_buffer("gscale", terms.scale.clone().float().view(1, -1, 1, 1))
+
+    def context(self, doy: torch.Tensor, B: int) -> torch.Tensor:
+        H, W = self.static.shape[-2:]
+        s = 2 * math.pi * doy.float() / 365.25
+        t = torch.stack([torch.sin(s), torch.cos(s)], 1)[:, :, None, None].expand(B, 2, H, W)
+        return torch.cat([self.static.expand(B, -1, -1, -1), t], 1)
+
+    def tendency(self, x, g, ctx):
+        return self.net(x, g, ctx) * self.scale
+
+    def step(self, x: torch.Tensor, doy: torch.Tensor, tisr_next: Optional[torch.Tensor]) -> torch.Tensor:
+        ctx = self.context(doy, x.shape[0])
+        g = self.terms(x, self.gscale.double().view(-1, 1, 1)) if self.cfg.gterms else x.new_zeros(
+            x.shape[0], N_TERMS, *x.shape[-2:])
+        k1 = self.tendency(x, g, ctx)
+        k2 = self.tendency(x + k1, g, self.context(doy + 1, x.shape[0]))
+        y = x + 0.5 * (k1 + k2)
+        if tisr_next is not None:
+            y = torch.cat([y[:, :TISR_DYN], tisr_next[:, None], y[:, TISR_DYN + 1:]], 1)
+        return y
+
+    def rollout(self, x0: torch.Tensor, doy0: torch.Tensor, steps: int, tisr: Optional[torch.Tensor] = None):
+        """(B, steps, 66, H, W); tisr (B, steps, H, W) = the forcing at the end of each day."""
+        x, out = x0, []
+        for k in range(steps):
+            x = self.step(x, doy0 + k, None if tisr is None else tisr[:, k])
+            out.append(x)
+        return torch.stack(out, 1)
+
+
+def config_dict(cfg: GraphCoreConfig) -> dict:
+    return asdict(cfg)
