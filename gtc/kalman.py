@@ -8,8 +8,12 @@ P_0 = p0 1 1^T. Every day:
 
     forecast   P^f = A P^a A^T + Q      A = diag(a_k): growth of core k's own error over a day
                                         Q = L L^T + floor I: the model noise of the cores, correlated between them
-    BLUE       s = P^f^-1 1 / (1^T P^f^-1 1), negative weights set to zero and renormalized
+    BLUE       s = (P^f + r I)^-1 1, negative weights set to zero, normalized to sum 1
                y = sum_k s_k w^k        the predicted world;  v = s^T P^f s its error variance
+               r = ridge x mean variance of the worlds: while the worlds' errors are nearly the same (the start of
+               the training, cores of the same kind) the exact BLUE divides by the difference of two nearly equal
+               numbers and would pick a side for no reason; the ridge keeps it at the mean world until the
+               difference is real
     analysis   x^k = w^k + g_k (y - w^k)        every core assimilates the other worlds: the innovation y - w^k is
                                                 the message core k receives over the core graph, g_k its gain
                P^a = C P^f C^T,  C = (I - G) + G 1 s^T    (g = 0: the cores keep their own worlds, the blend;
@@ -34,15 +38,22 @@ import torch.nn.functional as F
 
 class NoiseKalman(nn.Module):
     def __init__(self, cores: int, channels: int, p0: float = 0.01, q0: float = 1.0, rho: float = 0.9,
-                 floor: float = 1e-3):
+                 floor: float = 1e-3, ridge: float = 0.05):
         super().__init__()
-        self.K, self.floor = cores, floor
+        self.K, self.floor, self.ridge = cores, floor, ridge
         inv_softplus = lambda v: math.log(math.expm1(v))  # noqa: E731
         self.p0 = nn.Parameter(torch.full((channels,), inv_softplus(p0)))
         self.growth = nn.Parameter(torch.full((channels, cores), inv_softplus(1.0)))
         L = torch.linalg.cholesky(rho * torch.ones(cores, cores) + (1 - rho) * torch.eye(cores)) * math.sqrt(q0)
         self.noise = nn.Parameter(L.expand(channels, cores, cores).clone())
         self.gain = nn.Parameter(torch.zeros(channels, cores))
+
+    def weights(self, P: torch.Tensor) -> torch.Tensor:
+        """The (ridged, non-negative) BLUE weights s (..., K) of the worlds with error covariance P (..., K, K)."""
+        r = self.ridge * torch.diagonal(P, dim1=-2, dim2=-1).mean(-1)[..., None, None]
+        z = torch.linalg.solve(P + r * torch.eye(self.K, device=P.device), torch.ones_like(P[..., :1]))[..., 0]
+        z = z.clamp_min(0.0)
+        return z / z.sum(-1, keepdim=True)
 
     def schedule(self, steps: int):
         """(P^f (steps, C, K, K), s (steps, C, K), coupling C of the worlds (steps, C, K, K), v (steps, C))."""
@@ -54,8 +65,7 @@ class NoiseKalman(nn.Module):
         Pf, S, Cw, V = [], [], [], []
         for _ in range(steps):
             P = a[:, :, None] * P * a[:, None, :] + Q
-            z = torch.linalg.solve(P, torch.ones_like(P[..., :1]))[..., 0].clamp_min(0.0)
-            s = z / z.sum(-1, keepdim=True)
+            s = self.weights(P)
             Pf.append(P)
             S.append(s)
             V.append(torch.einsum("ck,ckl,cl->c", s, P, s))

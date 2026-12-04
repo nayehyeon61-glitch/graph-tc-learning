@@ -61,7 +61,8 @@ P(K × K, 하루 증분 분산 단위)입니다. 모든 core가 같은 분석장
 
 ```
 예보   P^f = A P^a Aᵀ + Q                A = diag(a_k): core k의 오차 성장, Q = LLᵀ: core들의 model noise (상관 포함)
-BLUE   s = P^f⁻¹1 / (1ᵀP^f⁻¹1)           (음수 가중치는 0으로) 예측 세계 y = Σ_k s_k w^k, 기대 오차 분산 v = sᵀP^f s
+BLUE   s ∝ (P^f + rI)⁻¹1, 합 1            (음수 가중치는 0으로) 예측 세계 y = Σ_k s_k w^k, 기대 오차 분산 v = sᵀP^f s
+       r = 0.05 × 세계들의 평균 분산      세계들의 오차가 거의 같을 때(학습 초반) 가중치가 근거 없이 쏠리지 않게 하는 ridge
 분석   x^k = w^k + g_k (y − w^k)          core k가 받는 message = innovation (예측 세계 − 자기 세계), g_k = gain
        P^a = C P^f Cᵀ,  C = (I − G) + G·1sᵀ      g = 0: blend, g = 1: loop
 ```

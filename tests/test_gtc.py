@@ -181,6 +181,10 @@ def test_kalman_schedule_is_a_blue():
     assert (S[..., 0] > S[..., 1]).all() and (S[..., 1] > S[..., 2]).all() and (S >= 0).all()
     assert (v <= torch.diagonal(Pf, dim1=-2, dim2=-1).min(-1).values + 1e-6).all()
     assert torch.allclose(C, torch.eye(3).expand_as(C), atol=1e-6)
+    # nearly the same errors: the exact BLUE would say 0.75 / 0.25, the ridge keeps it near the mean world
+    near = torch.tensor([[1.00, 0.99], [0.99, 1.02]])
+    s = NoiseKalman(2, 1).weights(near)
+    assert 0.5 < float(s[0]) < 0.6 and abs(float(s.sum()) - 1) < 1e-6
 
 
 def test_innovation_nll_is_smallest_at_the_error_covariance():
