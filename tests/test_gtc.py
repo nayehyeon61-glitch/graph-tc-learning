@@ -108,3 +108,58 @@ def test_training_reduces_loss():
         opt.step()
         losses.append(float(loss))
     assert losses[-1] < 0.7 * losses[0]
+
+
+def make_cover(K=2):
+    from gtc.model import CoverTendencyCore
+    T = terms()
+    T.fit_scale(smooth_state(4, seed=1))
+    lat = torch.tensor(np.deg2rad(LAT), dtype=torch.float32).view(H, 1).expand(H, W)
+    static = torch.stack([torch.zeros(H, W), torch.zeros(H, W), torch.sin(lat), torch.cos(lat)])
+    return CoverTendencyCore(GraphCoreConfig(width=8, layers=2, emb=8, topk=6, cores=K), T, torch.full((66,), 0.3),
+                             static)
+
+
+def test_cover_worlds_readout_and_core_graph():
+    """The predicted world is the S-weighted sum of the possible worlds; C = identity keeps every core on its own
+    trajectory (blend), uniform C makes all cores go on from the mean world (loop)."""
+    torch.manual_seed(0)
+    cover = make_cover(2)
+    for core in cover.cores:  # non-zero heads, so the two worlds differ
+        torch.nn.init.normal_(core.net.head.weight, std=0.5)
+    x, doy, tis = smooth_state(), torch.tensor([10, 200]), torch.randn(2, 2, H, W)
+    with torch.no_grad():
+        cover.readout[:, 0] = 1.0
+        S, _ = cover.cover()
+        y, w = cover.rollout(x, doy, 2, tis, worlds=True)
+        assert w.shape == (2, 2, 2, 66, H, W) and not torch.allclose(w[:, :, 0], w[:, :, 1])
+        assert torch.allclose(y, torch.einsum("ck,bdkchw->bdchw", S, w), atol=1e-5)
+        assert torch.allclose(y[:, :, 62], tis)
+        # loop: both cores start day 2 from the mean of the two day-1 worlds
+        mean1 = w[:, 0].mean(1)
+        assert torch.allclose(w[:, 1, 0], cover.cores[0].step(mean1, doy + 1, tis[:, 1]), atol=1e-5)
+        # blend: with C = identity each core is its own rollout
+        cover.coupling.copy_(torch.eye(2).log().clamp_min(-50.0).expand(66, 2, 2))
+        _, w = cover.rollout(x, doy, 2, tis, worlds=True)
+        for k in range(2):
+            assert torch.allclose(w[:, :, k], cover.cores[k].rollout(x, doy, 2, tis), atol=1e-5)
+
+
+def test_cover_trains_all_parts_together():
+    torch.manual_seed(0)
+    cover = make_cover(2)
+    x = smooth_state(2)
+    target = (x + 0.05 * torch.roll(x, 1, -1))[:, None]
+    opt = torch.optim.Adam(cover.parameters(), 3e-3)
+    doy, losses = torch.tensor([5, 6]), []
+    for _ in range(20):
+        y, w = cover.rollout(x, doy, 2, worlds=True)
+        loss = ((y[:, :1] - target) ** 2).mean() + ((y[:, 1:] - target) ** 2).mean() \
+            + 0.5 * ((w - target[:, :, None]) ** 2).mean()
+        opt.zero_grad()
+        loss.backward()
+        opt.step()
+        losses.append(float(loss))
+    assert losses[-1] < losses[0]
+    for p in (cover.readout, cover.coupling, cover.cores[0].net.graph.emb, cover.cores[1].net.graph.emb):
+        assert p.grad is not None and p.grad.abs().sum() > 0

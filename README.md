@@ -1,14 +1,18 @@
 # graph-tc-learning
 
-Tendency core의 물리항(core)들을 graph의 node로 바꾸고, node feature matrix와 graph 자체를 학습해서
-"기후 core graph"를 얻는 연구 코드입니다. 학습된 graph는 기존 tendency core처럼 하루 경향 dx/dt를 내고,
-고정된 solver(Heun, 1 step = 1일)가 이를 적분해 예측합니다.
+Tendency core를 graph로 만드는 연구 코드입니다. 두 층으로 되어 있습니다.
+
+1. **graph tendency core**: tendency core 안의 물리항 96개와 상태 채널 66개를 node로 두고, node feature matrix와 edge를
+   학습합니다("기후 core graph"). 기존 tendency core처럼 하루 경향 dx/dt를 내고, 고정된 solver(Heun, 1 step = 1일)가
+   적분합니다.
+2. **core들의 cover**: 이런 core K개가 각자 가능 세계 하나를 내고, 예측 세계는 그 cover에서 학습된 가중치로 조립합니다.
+   core들과 core 사이의 graph를 동시에 학습합니다 (double core의 일반화).
 
 기존 core: [physical_guide_flowmatching `claude/project-thread-yifll4`](https://github.com/nayehyeon61-glitch/physical_guide_flowmatching/tree/claude/project-thread-yifll4)
 (`pgcfm/dyncore.py` DynCore, `pgcfm/kai_tend.py`, `docs/kai_tendency.md`). 이 저장소는 그 core의 물리 연산자와
 실험 계약(자료, 분할, 지표)을 그대로 가져오고, 망만 GNN으로 바꿉니다.
 
-## 구조
+## Core 하나의 구조
 
 | 부분 | 내용 |
 | --- | --- |
@@ -26,6 +30,29 @@ Tendency core의 물리항(core)들을 graph의 node로 바꾸고, node feature 
 msl↔z1000, tcwv↔하층 q, tisr → t2m, skt, t1000). prior는 시작점일 뿐이고 학습이 edge를 바꿉니다.
 `--graph prior`는 prior edge만 허용하는 대조, `--no-gterms`는 물리항 node 입력을 0으로 두는 대조입니다.
 
+## Core 여러 개: 가능 세계의 cover (`--cores K`)
+
+double core(따로 학습한 core 둘을 채널별 가중치로 섞고 되먹임)는 이미 "core가 node, 혼합 가중치가 edge"인 graph입니다.
+이를 일반화해서 core들과 그 연결을 처음부터 함께 학습합니다 (`gtc/model.py` `CoverTendencyCore`).
+
+- **core 하나 = 가능 세계 하나.** 각 core는 위의 graph tendency core 전체(162 node, 자기 feature matrix, 자기 edge, 자기
+  전이 가중치)이고, 자기 상태 x^k(이 core가 보는 세계)를 가지고 갑니다. 물리 구분 하나를 맡는 것이 아니라 대기 전체를
+  자기 방식으로 냅니다.
+- 하루:
+
+  ```
+  w^k   = core_k.step(x^k)              다음 날의 가능 세계 K개
+  y_c   = Σ_k S[c,k] · w^k_c            예측 세계 (채널 c; S: 채널 × core)
+  x^k_c ← Σ_l C[c,k,l] · w^l_c          core k가 이어 가는 세계 (C: 채널 × core × core)
+  ```
+
+- **C가 core 사이의 graph입니다.** C = 단위행렬이면 각 core가 자기 궤적을 굴리고 y에서만 만나고(논문의 blend), C의
+  모든 행이 S와 같으면 모두가 예측 세계에서 이어 갑니다(논문의 loop). 둘 다 균등에서 시작하고 학습이 정합니다.
+- **동시 학습.** core K개, S, C를 하나의 손실로 학습합니다: 예측 세계의 rollout 오차 + `--world-loss`(기본 0.5) ×
+  가능 세계들의 평균 rollout 오차. 뒤의 항은 각 core가 혼자서도 성립하는 세계로 남게 합니다.
+- **cover 지표.** 채점은 예측 세계, 각 core의 세계(`이름/core<k>`), 그리고 `cover`(실제 값이 K개 세계의 범위 안에 있는
+  점의 면적 가중 비율, 선행별)를 냅니다.
+
 ## 자료와 평가 (기존 core와 같은 계약)
 
 - ERA5 5.625° (WeatherBench2 64×32, 극 없음), 00/06/12/18 UTC 일평균, 67채널, skt := t2m, tisr 계산값
@@ -38,7 +65,7 @@ msl↔z1000, tcwv↔하층 q, tisr → t2m, skt, t1000). prior는 시작점일 �
 pip install -r requirements.txt
 python -m pytest                                   # 단위 테스트 (합성 자료)
 python scripts/download_era5.py --out data/era5_5p625   # 2012~2017, 약 2분, 1.2 GB
-bash scripts/run_4y.sh                             # GPU: 본 실험 + 대조 2개 + 채점 + graph 내보내기
+bash scripts/run_4y.sh                             # GPU: 단일 core, cover(core 2개), 대조 2개, 채점, graph 내보내기
 # CPU (작은 설정)
 DEVICE=cpu WIDTH=8 BATCH=2 ITERS=1500 EXTRA="--compile --ckpt" ARMS=gtc bash scripts/run_4y.sh
 ```
@@ -55,10 +82,10 @@ DEVICE=cpu WIDTH=8 BATCH=2 ITERS=1500 EXTRA="--compile --ckpt" ARMS=gtc bash scr
 | 경로 | 내용 |
 | --- | --- |
 | `gtc/graph.py` | node 목록, 물리 prior, 학습되는 feature matrix와 adjacency (`CoreGraph`) |
-| `gtc/model.py` | `CoreGraphConv` (PyG), 처리층, `GraphTendencyNet`, solver를 포함한 `GraphTendencyCore` |
+| `gtc/model.py` | `CoreGraphConv` (PyG), 처리층, `GraphTendencyNet`, solver를 포함한 `GraphTendencyCore`, core K개의 cover `CoverTendencyCore` |
 | `gtc/operator.py` | 물리항 G(x) 96개 (정규화, ±5 clamp, 지하 0) |
 | `gtc/physics/`, `gtc/contract.py` | physical_guide_flowmatching `8e97844`의 `pgcfm/physics/{grid,primitive}.py`, `pgcfm/contract.py` 복사본 (수정 없음) |
 | `gtc/data.py` | WeatherBench2 내려받기, 일평균, 통계(평균, 표준편차, 증분, 기후값) |
 | `gtc/experiment.py` | 학습과 채점이 공유하는 준비 |
 | `scripts/` | 내려받기, 학습, 채점, graph 내보내기, 전체 실행 |
-| `tests/` | 메시지 전달(희소 경로 = edge 경로), graph, 물리항 합 = 원시방정식 경향, 지속성 시작, 학습 |
+| `tests/` | 메시지 전달(희소 경로 = edge 경로), graph, 물리항 합 = 원시방정식 경향, 지속성 시작, 학습, cover(예측 세계 = S 가중합, C = 단위행렬이면 blend, 균등이면 loop, 모든 부분에 gradient) |

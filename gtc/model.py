@@ -14,7 +14,7 @@ daily increment std of the channel, is the tendency. The head starts at zero (pe
 """
 
 import math
-from dataclasses import dataclass, asdict
+from dataclasses import dataclass
 from typing import Optional
 
 import torch
@@ -40,6 +40,7 @@ class GraphCoreConfig:
     graph: str = "learned"   # learned | prior (only the physics prior edges)
     kernel: int = 5          # spatial stencil
     gterms: bool = True      # False: the 96 term nodes get zero input (control without the physical terms)
+    cores: int = 1           # K > 1: K cores, each a possible world, joined by a learned cover (CoverTendencyCore)
 
 
 class CoreGraphConv(MessagePassing):
@@ -177,5 +178,50 @@ class GraphTendencyCore(nn.Module):
         return torch.stack(out, 1)
 
 
-def config_dict(cfg: GraphCoreConfig) -> dict:
-    return asdict(cfg)
+class CoverTendencyCore(nn.Module):
+    """K graph tendency cores, each one possible world, and the predicted world put together from them.
+
+    Every core is a complete GraphTendencyCore (all 162 nodes, its own feature matrix, graph and transition
+    weights) and carries its own state x^k: the world as this core sees it. One day:
+
+        w^k = core_k.step(x^k)                         the K possible worlds of the next day
+        y_c = sum_k S[c, k] w^k_c                      the predicted world, channel c  (S: channel x core)
+        x^k_c <- sum_l C[c, k, l] w^l_c                what core k goes on from       (C: channel x core x core)
+
+    S and C are softmax rows of free parameters, learned with the cores. C is the graph between the cores: with
+    C = identity every core runs its own trajectory and the worlds meet only in y (the blend of the tendency-core
+    paper); with every row of C equal to S all cores go on from the predicted world (its loop). Both start
+    uniform, so training starts from the loop of the K-core mean. All cores start from the same analysis x0.
+    """
+
+    def __init__(self, cfg: GraphCoreConfig, terms: PhysicalTerms, inc_dyn: torch.Tensor, static: torch.Tensor):
+        super().__init__()
+        self.cfg, self.terms = cfg, terms
+        K = cfg.cores
+        self.cores = nn.ModuleList(GraphTendencyCore(cfg, terms, inc_dyn, static) for _ in range(K))
+        self.readout = nn.Parameter(torch.zeros(contract.N_DYNAMIC, K))
+        self.coupling = nn.Parameter(torch.zeros(contract.N_DYNAMIC, K, K))
+
+    def cover(self):
+        """(S (66, K), C (66, K, K)): rows sum to 1."""
+        return torch.softmax(self.readout, -1), torch.softmax(self.coupling, -1)
+
+    def rollout(self, x0: torch.Tensor, doy0: torch.Tensor, steps: int, tisr: Optional[torch.Tensor] = None,
+                worlds: bool = False):
+        """The predicted world (B, steps, 66, H, W); with ``worlds`` also the possible worlds
+        (B, steps, K, 66, H, W)."""
+        S, C = self.cover()
+        xs, out, ws = [x0] * len(self.cores), [], []
+        for d in range(steps):
+            t = None if tisr is None else tisr[:, d]
+            w = torch.stack([core.step(x, doy0 + d, t) for core, x in zip(self.cores, xs)], 1)  # (B, K, 66, H, W)
+            out.append(torch.einsum("ck,bkchw->bchw", S, w))
+            xs = torch.einsum("ckl,blchw->bkchw", C, w).unbind(1)
+            ws.append(w)
+        y = torch.stack(out, 1)
+        return (y, torch.stack(ws, 1)) if worlds else y
+
+
+def nets(core) -> list:
+    """The GraphTendencyNet of every core (one for a GraphTendencyCore)."""
+    return [c.net for c in core.cores] if isinstance(core, CoverTendencyCore) else [core.net]

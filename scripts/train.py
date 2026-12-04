@@ -7,6 +7,12 @@ channels in units of the daily increment std, AdamW (lr 4e-4, weight decay 1e-3)
     python scripts/train.py --data data/era5_5p625 --out runs/gtc --iters 3000
     python scripts/train.py --out runs/gtc_prior --graph prior        # control: only the physics prior edges
     python scripts/train.py --out runs/gtc_nog --no-gterms            # control: term nodes without input
+    python scripts/train.py --out runs/gtc_cover --cores 2            # two cores (possible worlds) and their cover
+
+``--cores K`` (gtc.model.CoverTendencyCore): the K cores, their feature matrices and graphs, the readout S and the
+graph between the cores C are trained together. The loss is the rollout error of the predicted world plus
+``--world-loss`` times the mean rollout error of the K possible worlds, so that every core stays a forecast of
+its own.
 """
 
 import argparse
@@ -20,7 +26,7 @@ import torch
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from gtc import experiment as E  # noqa: E402
-from gtc.model import GraphCoreConfig  # noqa: E402
+from gtc.model import GraphCoreConfig, nets  # noqa: E402
 
 
 def parser():
@@ -40,6 +46,8 @@ def parser():
     p.add_argument("--graph", default="learned", choices=["learned", "prior"])
     p.add_argument("--kernel", type=int, default=5)
     p.add_argument("--no-gterms", action="store_true")
+    p.add_argument("--cores", type=int, default=1, help="K > 1: K cores (possible worlds) joined by a learned cover")
+    p.add_argument("--world-loss", type=float, default=0.5, help="--cores: weight of the cores' own rollout errors")
     p.add_argument("--ckpt", action="store_true", help="gradient checkpointing per layer (less memory)")
     p.add_argument("--compile", action="store_true", help="torch.compile every processor layer (CPU: about 1.6x faster)")
     p.add_argument("--log-every", type=int, default=50)
@@ -62,16 +70,17 @@ def main(a):
     va = E.normalized_years(a.data, [a.val_year], mean, std)[a.val_year]
     dyn = torch.tensor(E.DYN)
     cfg = GraphCoreConfig(width=a.width, layers=a.layers, emb=a.emb, topk=a.topk, graph=a.graph, kernel=a.kernel,
-                          gterms=not a.no_gterms)
+                          gterms=not a.no_gterms, cores=a.cores)
     pick = [(y, d) for y in tr for d in rng.choice(len(tr[y]), 16, replace=False)]
     states = torch.stack([tr[y][d, dyn] for y, d in pick])
     core = E.build_core(cfg, a.data, mean, std, inc, scale_states=states)
     core.terms.to(dev)
     core.to(dev)
-    core.net.grad_ckpt = a.ckpt
-    if a.compile:
-        for m in core.net.layers:
-            m.compile()  # in place: the state dict keeps its keys
+    for net in nets(core):
+        net.grad_ckpt = a.ckpt
+        if a.compile:
+            for m in net.layers:
+                m.compile()  # in place: the state dict keeps its keys
     n_par = sum(p.numel() for p in core.parameters())
     opt = torch.optim.AdamW(core.parameters(), lr=a.lr, weight_decay=1e-3)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, a.iters)
@@ -90,10 +99,20 @@ def main(a):
         s = torch.stack(seqs).to(dev)  # (B, K + 1, 67, H, W)
         return s[:, 0, dyn], s[:, 1:, dyn], s[:, 1:, E.TISR], torch.tensor(ds, device=dev)
 
-    def loss_of(K, x, tg, tis, doy):
-        y = core.rollout(x, doy, K, tis)
-        err = (y - tg)[:, :, scd] / s_dyn[:, :, scd]
+    def mse(y, tg):  # y (B, K, 66, H, W) or, the possible worlds, (B, K, cores, 66, H, W)
+        if y.dim() == 6:
+            tg = tg[:, :, None]
+        err = (y - tg).index_select(-3, scd) / s_dyn[:, :, scd]
         return ((err ** 2) * wl).mean()
+
+    def loss_of(K, x, tg, tis, doy, parts=False):
+        """The training loss; ``parts``: (error of the predicted world, mean error of the possible worlds)."""
+        if a.cores == 1:
+            e = mse(core.rollout(x, doy, K, tis), tg)
+            return (e, e) if parts else e
+        y, w = core.rollout(x, doy, K, tis, worlds=True)
+        e, ew = mse(y, tg), mse(w, tg)
+        return (e, ew) if parts else e + a.world_loss * ew
 
     def validate():
         core.eval()
@@ -101,11 +120,14 @@ def main(a):
         with torch.no_grad():
             for K in (1, max(a.curriculum)):
                 days = np.arange(0, len(va) - K, max(1, (len(va) - K) // 32))[:32]
-                tot = 0.0
+                tot, tw = 0.0, 0.0
                 for i in range(0, len(days), a.batch):
                     x, tg, tis, doy = batch(K, va, days[i:i + a.batch])
-                    tot += float(loss_of(K, x, tg, tis, doy)) * len(x)
-                out[f"val_K{K}"] = tot / len(days)
+                    e, ew = loss_of(K, x, tg, tis, doy, parts=True)
+                    tot, tw = tot + float(e) * len(x), tw + float(ew) * len(x)
+                out[f"val_K{K}"] = tot / len(days)  # the predicted world
+                if a.cores > 1:
+                    out[f"val_worlds_K{K}"] = tw / len(days)
         core.train()
         return out
 
@@ -132,7 +154,7 @@ def main(a):
         run += float(loss.detach())
         if it % a.log_every == 0 or it == a.iters:
             rec = dict(it=it, K=K, loss=run / a.log_every, sec=round(time.time() - t0, 1),
-                       beta=round(float(core.net.graph.beta), 3))
+                       beta=[round(float(n.graph.beta.detach()), 3) for n in nets(core)])
             if it % a.val_every == 0 or it == a.iters:
                 rec.update(validate())
             run = 0.0

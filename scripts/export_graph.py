@@ -8,6 +8,10 @@ Writes next to the checkpoint:
                       groups: z q t u v, surface, and the 8 physical-term parts
   graph.png           the full 162 x 162 adjacency and the group matrix (if matplotlib is installed)
 and prints the strongest non-self edges and how much of each state variable's input comes from physical terms.
+
+A cover of K cores (train.py --cores K): the same files per core (``graph_edges_core<k>.csv`` ...), and
+  cover.csv           per channel: the readout S (weight of every core's world in the predicted world) and the
+                      graph between the cores C (row k: what core k goes on from)
 """
 
 import os
@@ -32,15 +36,38 @@ def group(name: str) -> str:
 
 def main(path: str):
     ck = torch.load(path, map_location="cpu", weights_only=False)
+    ck["path"] = path
+    K = ck["cfg"].get("cores", 1)
+    if K == 1:
+        return export(ck, "net.graph.", "")
+    for k in range(K):
+        print(f"--- core {k}")
+        export(ck, f"cores.{k}.net.graph.", f"_core{k}")
+    S = torch.softmax(ck["state"]["readout"], -1).numpy()    # (66, K)
+    C = torch.softmax(ck["state"]["coupling"], -1).numpy()   # (66, K, K)
+    with open(os.path.join(os.path.dirname(path), "cover.csv"), "w") as f:
+        f.write("channel," + ",".join(f"S_core{k}" for k in range(K)) + ","
+                + ",".join(f"C_core{k}_from_core{l}" for k in range(K) for l in range(K)) + "\n")
+        for i in range(N_STATE):
+            f.write(NODE_NAMES[i] + "," + ",".join(f"{v:.4f}" for v in S[i]) + ","
+                    + ",".join(f"{v:.4f}" for v in C[i].ravel()) + "\n")
+    print("--- cover: readout S (weight of each core's world) and own-world share of C (diagonal), by variable")
+    for v in ["z", "q", "t", "u", "v", "surface"]:
+        rows = [i for i in range(N_STATE) if group(NODE_NAMES[i]) == v]
+        print(f"  {v:8s} S " + " ".join(f"{x:.3f}" for x in S[rows].mean(0))
+              + "   C diag " + " ".join(f"{C[rows][:, k, k].mean():.3f}" for k in range(K)))
+
+
+def export(ck: dict, prefix: str, tag: str):
     cfg = ck["cfg"]
     g = CoreGraph(cfg["emb"], cfg["topk"], cfg["graph"])
-    g.load_state_dict({k[len("net.graph."):]: v for k, v in ck["state"].items() if k.startswith("net.graph.")})
+    g.load_state_dict({k[len(prefix):]: v for k, v in ck["state"].items() if k.startswith(prefix)})
     with torch.no_grad():
         A = g.dense().numpy()  # [target, source]
     P = g.prior.numpy()
-    d = os.path.dirname(path)
+    d = os.path.dirname(ck["path"])
     tgt, src = np.nonzero(A > 0)
-    with open(os.path.join(d, "graph_edges.csv"), "w") as f:
+    with open(os.path.join(d, f"graph_edges{tag}.csv"), "w") as f:
         f.write("source,target,weight,in_prior\n")
         for t, s in zip(tgt, src):
             f.write(f"{NODE_NAMES[s]},{NODE_NAMES[t]},{A[t, s]:.5f},{int(P[t, s])}\n")
@@ -51,7 +78,7 @@ def main(path: str):
         rows = A[gi == a]
         for b in range(len(groups)):
             G[a, b] = rows[:, gi == b].sum(1).mean()
-    with open(os.path.join(d, "graph_groups.csv"), "w") as f:
+    with open(os.path.join(d, f"graph_groups{tag}.csv"), "w") as f:
         f.write("target\\source," + ",".join(groups) + "\n")
         for a in range(len(groups)):
             f.write(groups[a] + "," + ",".join(f"{v:.4f}" for v in G[a]) + "\n")
@@ -85,7 +112,8 @@ def main(path: str):
     ax[1].set_title("weight by group (row: target, column: source)")
     fig.colorbar(im, ax=ax[1], fraction=0.046)
     fig.tight_layout()
-    fig.savefig(os.path.join(d, "graph.png"), dpi=120)
+    fig.savefig(os.path.join(d, f"graph{tag}.png"), dpi=120)
+    plt.close(fig)
 
 
 if __name__ == "__main__":

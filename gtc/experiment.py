@@ -8,7 +8,7 @@ import torch
 
 from . import contract
 from .data import DYN, OROG, load_constants, load_years, stats, zscore
-from .model import GraphCoreConfig, GraphTendencyCore
+from .model import CoverTendencyCore, GraphCoreConfig, GraphTendencyCore
 from .operator import PhysicalTerms
 
 TISR = contract.CHANNEL_INDEX["tisr"]
@@ -38,9 +38,9 @@ def static_fields(const: Dict[str, np.ndarray]) -> torch.Tensor:
     return torch.from_numpy(np.stack([(o - o.mean()) / o.std(), const["lsm"], np.sin(lat), np.cos(lat)]).astype(np.float32))
 
 
-def build_core(cfg: GraphCoreConfig, data: str, mean, std, inc, scale_states=None, gscale=None) -> GraphTendencyCore:
-    """The core on the data's grid; the scale of the physical terms is fitted on ``scale_states`` (N, 66, H, W)
-    or taken from ``gscale`` (a checkpoint)."""
+def build_core(cfg: GraphCoreConfig, data: str, mean, std, inc, scale_states=None, gscale=None):
+    """The core on the data's grid (cfg.cores > 1: the cover of that many cores); the scale of the physical terms
+    is fitted on ``scale_states`` (N, 66, H, W) or taken from ``gscale`` (a checkpoint)."""
     const = load_constants(data)
     terms = PhysicalTerms(mean, std, const["orog"], const["lat"], const["lon"])
     if gscale is not None:
@@ -48,7 +48,7 @@ def build_core(cfg: GraphCoreConfig, data: str, mean, std, inc, scale_states=Non
     elif scale_states is not None:
         terms.fit_scale(scale_states)
     inc_dyn = torch.as_tensor(inc[DYN], dtype=torch.float32)
-    return GraphTendencyCore(cfg, terms, inc_dyn, static_fields(const))
+    return (CoverTendencyCore if cfg.cores > 1 else GraphTendencyCore)(cfg, terms, inc_dyn, static_fields(const))
 
 
 def lat_weight(data: str) -> torch.Tensor:
@@ -57,16 +57,17 @@ def lat_weight(data: str) -> torch.Tensor:
     return torch.as_tensor(w / w.mean(), dtype=torch.float32)
 
 
-def save(path: str, core: GraphTendencyCore, args: dict, extra: dict = None):
+def save(path: str, core, args: dict, extra: dict = None):
     from dataclasses import asdict
     torch.save(dict(cfg=asdict(core.cfg), state=core.state_dict(), args=args, **(extra or {})), path + ".tmp")
     os.replace(path + ".tmp", path)
 
 
-def load(path: str, data: str, mean, std, inc, device="cpu") -> GraphTendencyCore:
+def load(path: str, data: str, mean, std, inc, device="cpu"):
     ck = torch.load(path, map_location="cpu", weights_only=False)
     cfg = GraphCoreConfig(**ck["cfg"])
-    core = build_core(cfg, data, mean, std, inc, gscale=ck["state"]["gscale"].view(-1))
+    gscale = next(v for k, v in ck["state"].items() if k.endswith("gscale"))  # the same in every core of a cover
+    core = build_core(cfg, data, mean, std, inc, gscale=gscale.view(-1))
     core.load_state_dict(ck["state"])
     core.terms.to(device)
     return core.to(device).eval()

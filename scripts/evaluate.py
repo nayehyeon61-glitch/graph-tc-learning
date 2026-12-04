@@ -4,6 +4,10 @@ latitude-weighted RMSE per channel, nRMSE = mean over the 65 scored channels of 
 climatology of the training years.
 
     python scripts/evaluate.py --data data/era5_5p625 --stats runs/gtc/stats.npz --cores gtc=runs/gtc/core.pt
+
+A cover of K cores (train.py --cores K) is scored as its predicted world (``name``) and as each of its possible
+worlds (``name/core<k>``), with ``cover``: the area-weighted share of the points of the 65 scored channels where
+the truth lies inside the range of the K worlds, per lead.
 """
 
 import argparse
@@ -65,16 +69,29 @@ def main():
     for spec in a.cores:
         name, path = spec.split("=", 1)
         core = E.load(path, a.data, mean, std, inc, a.device)
-        out = []
+        K = core.cfg.cores
+        out = [[] for _ in range(K + 1 if K > 1 else 1)]  # the predicted world, then the K possible worlds
         with torch.no_grad():
             for i in range(0, len(ics), a.batch):
                 j = ics[i:i + a.batch]
                 x0 = torch.from_numpy(tez[j]).to(a.device)
                 tis = torch.from_numpy(np.stack([tez[k + 1:k + 1 + L, E.TISR] for k in j])).to(a.device)
-                y = core.rollout(x0[:, dyn], torch.tensor(j, device=a.device), L, tis)
-                full = x0[:, None].repeat(1, L, 1, 1, 1).index_copy(2, dyn.to(a.device), y)
-                out.append(full.cpu().numpy())
-        res[name] = metrics((np.concatenate(out) * sd + mn).astype(np.float32))
+                doy = torch.tensor(j, device=a.device)
+                if K > 1:
+                    y, ws = core.rollout(x0[:, dyn], doy, L, tis, worlds=True)
+                    ys = [y] + list(ws.unbind(2))
+                else:
+                    ys = [core.rollout(x0[:, dyn], doy, L, tis)]
+                for o, y in zip(out, ys):
+                    o.append(x0[:, None].repeat(1, L, 1, 1, 1).index_copy(2, dyn.to(a.device), y).cpu().numpy())
+        preds = [(np.concatenate(o) * sd + mn).astype(np.float32) for o in out]
+        res[name] = metrics(preds[0])
+        if K > 1:
+            for k in range(K):
+                res[f"{name}/core{k}"] = metrics(preds[k + 1])
+            lo, hi = np.minimum.reduce(preds[1:]), np.maximum.reduce(preds[1:])
+            inside = ((truth >= lo) & (truth <= hi))[:, :, SCORED]
+            res[name]["cover"] = (inside * w).mean((0, 2, 3, 4)).tolist()
     names = contract.CHANNEL_NAMES
     ls = [q for q in (0, 2, 4, 9) if q < L]
     print(f"test {a.test_year}, {len(ics)} ICs; nRMSE (65 ch) / ACC at days " + "/".join(str(q + 1) for q in ls))
@@ -82,7 +99,8 @@ def main():
         r = np.array(e["rmse"])
         print(f"{k:14s} nrmse " + "/".join(f"{e['nrmse'][q]:.3f}" for q in ls)
               + "  acc " + "/".join(f"{e['acc_mean'][q]:.3f}" for q in ls) + "  "
-              + " ".join(f"{n}:" + "/".join(f"{r[q, names.index(n)]:.3g}" for q in ls) for n in SHOW))
+              + " ".join(f"{n}:" + "/".join(f"{r[q, names.index(n)]:.3g}" for q in ls) for n in SHOW)
+              + ("  cover " + "/".join(f"{e['cover'][q]:.3f}" for q in ls) if "cover" in e else ""))
     out = a.out or os.path.join(os.path.dirname(a.cores[0].split("=", 1)[1]) if a.cores else ".", "score.json")
     with open(out, "w") as f:
         json.dump(dict(test_year=a.test_year, ics=int(len(ics)), leads=L, channels=names, arms=res), f)
