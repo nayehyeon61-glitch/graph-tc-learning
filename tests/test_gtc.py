@@ -322,3 +322,81 @@ def test_noise_is_mixed_into_the_low_resolution_world():
         c, d = cover.rollout(x, doy, 2), cover.rollout(x, doy, 2)
         assert torch.allclose(a[:, 0], c[:, 0], atol=1e-6) and not torch.allclose(c[:, 1], d[:, 1], atol=1e-6)
         assert torch.equal(cover.rollout(x, doy, 2, noise=False), a)
+
+
+def test_core_network_reads_and_local_blue():
+    from gtc.corenet import core_network
+    from gtc.kalman import NoiseKalman
+    ring = core_network(6, "ring")
+    assert ring.sum(1).tolist() == [3] * 6 and bool((ring == ring.T).all()) and bool(ring.diagonal().all())
+    assert bool(core_network(6, "complete").all())
+    star = core_network(5, "star")
+    assert bool(star[0].all()) and bool(star[:, 0].all()) and int(star[1:, 1:].sum()) == 4
+    sw = core_network(12, "smallworld", shortcuts=0.2)
+    assert bool((sw | core_network(12, "ring") == sw).all()) and int(sw.sum()) > 36 and bool((sw == sw.T).all())
+    # every core reading every core is the Kalman graph without a network
+    torch.manual_seed(0)
+    f0, f1 = NoiseKalman(3, 4), NoiseKalman(3, 4, reads=core_network(3, "complete"))
+    with torch.no_grad():
+        f0.noise.add_(0.3 * torch.randn(4, 3, 3))
+        f0.gain.add_(torch.randn(4, 3))
+    f1.load_state_dict(f0.state_dict())
+    for a, b in zip(f0.schedule(4), f1.schedule(4)):
+        assert torch.allclose(a, b, atol=1e-4)
+    # on the ring a core assimilates only the worlds it reads; the predicted world is still read from all
+    f = NoiseKalman(6, 2, reads=ring)
+    _, S, C, _, _ = f.schedule(3)
+    assert float(C[..., ~ring].abs().max()) == 0 and torch.allclose(C.sum(-1), torch.ones(3, 2, 6), atol=1e-5)
+    assert torch.allclose(S, torch.full_like(S, 1 / 6), atol=1e-5)
+
+
+def test_core_network_master_stability():
+    """A difference between the worlds is multiplied per day by a (1 - g lam), lam an eigenvalue of the Laplacian
+    of the core network: all-read-all holds the worlds together, on a ring the far cores drift apart, shortcuts
+    pull them back."""
+    from gtc.corenet import core_network, sync_factors
+    from gtc.kalman import NoiseKalman
+    K, a, g = 8, 1.3, 0.9
+
+    def run(kind, days=30, **kw):
+        f = NoiseKalman(K, 1, reads=core_network(K, kind, **kw)).double()  # what the worlds share grows as a^2d
+        with torch.no_grad():
+            f.growth.fill_(float(np.log(np.expm1(a))))
+            f.gain.fill_(float(np.log(g / (1 - g))))
+            Pf, _, C, _, _ = f.schedule(days)
+        d = torch.diagonal(Pf[:, 0], dim1=-2, dim2=-1)
+        gap = d[:, :, None] + d[:, None, :] - 2 * Pf[:, 0]  # (days, K, K): variance of the difference of two worlds
+        return gap, sync_factors(C[-1, 0], torch.full((K,), a, dtype=torch.float64))
+
+    gap, fac = run("complete")
+    assert abs(float(fac[0]) - a) < 1e-3 and abs(float(fac[1]) - a * (1 - g)) < 1e-3  # lam = 1 for every difference
+    assert float(gap[-1].mean() / gap[-10].mean()) < 1.01  # a cover of bounded width
+    gap, ring = run("ring")
+    assert float(ring[1]) > 1  # the slowest difference grows: lam_2 of the ring is too small for this a and g
+    assert abs(float(gap[-1].mean() / gap[-2].mean()) - float(ring[1]) ** 2) < 0.02  # ... at the rate of its factor
+    assert float(gap[-1, 0, 4]) > 2 * float(gap[-1, 0, 1])  # opposite cores further apart than neighbours
+    _, sw = run("smallworld", shortcuts=0.3)
+    assert float(sw[1]) < float(ring[1])  # shortcuts raise the algebraic connectivity
+
+
+def test_network_measures_on_small_graphs():
+    from gtc import netstats as ns
+    cyc = np.roll(np.eye(3), 1, 1)  # 0 reads 1 reads 2 reads 0
+    assert ns.reciprocity(cyc) == 0 and np.allclose(ns.pagerank(cyc), 1 / 3)
+    assert ns.hops(cyc).tolist() == [[0, 1, 2], [2, 0, 1], [1, 2, 0]] and abs(ns.path_stats(cyc)["mean"] - 1.5) < 1e-9
+    tri = np.zeros((4, 4))  # a triangle with a pendant node: 1 triangle, 5 connected triples
+    for i, j in ((0, 1), (1, 2), (0, 2), (2, 3)):
+        tri[i, j] = tri[j, i] = 1
+    assert abs(ns.transitivity(tri) - 0.6) < 1e-9 and ns.reciprocity(tri) == 1
+    star = np.zeros((5, 5))  # all read node 0: the one source, read most
+    star[1:, 0] = 1
+    cen = ns.centralities(star + np.eye(5) * 0.0)
+    assert cen["read_by"].argmax() == 0 and cen["source"].argmax() == 0 and cen["sink"].argmin() == 0
+    two = np.zeros((8, 8))  # two cliques of four joined by one edge
+    two[:4, :4] = two[4:, 4:] = 1
+    np.fill_diagonal(two, 0)
+    two[3, 4] = two[4, 3] = 1
+    lab = ns.communities(two)
+    assert len(set(lab[:4])) == 1 and len(set(lab[4:])) == 1 and lab[0] != lab[4]
+    assert ns.modularity(two, lab) > 0.4 and ns.assortativity(two, lab) > 0.8
+    assert abs(ns.modularity(two, [0] * 8)) < 1e-9 and ns.modularity(two, [0, 1] * 4) < 0

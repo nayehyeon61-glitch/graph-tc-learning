@@ -22,6 +22,9 @@ P_0 = p0 1 1^T. Every day:
                                                 the message core k receives over the core graph, g_k its gain
                P^a = C P^f C^T,  C = (I - G) + G 1 s^T    (g = 0: the cores keep their own worlds, the blend;
                                                            g = 1: all go on from the predicted world, the loop)
+               With a network between the cores (``reads``, gtc/corenet.py) core k assimilates only the worlds it
+               reads: row k of 1 s^T becomes the BLUE weights over those worlds. The predicted world y is read
+               from all cores in any case.
 
 After the initial time no observation exists, so the only data a core can assimilate during a forecast are the other
 worlds. The noise itself is assimilated in training: p0, a and N are fitted by the Gaussian likelihood of the worlds'
@@ -52,7 +55,8 @@ import torch.nn.functional as F
 
 class NoiseKalman(nn.Module):
     def __init__(self, cores: int, channels: int, p0: float = 0.01, q0: float = 1.0, rho: float = 0.9,
-                 floor: float = 1e-3, ridge: float = 0.05, spread: torch.Tensor = None):
+                 floor: float = 1e-3, ridge: float = 0.05, spread: torch.Tensor = None,
+                 reads: torch.Tensor = None):
         super().__init__()
         self.K, self.floor, self.ridge = cores, floor, ridge
         inv_softplus = lambda v: math.log(math.expm1(v))  # noqa: E731
@@ -63,12 +67,23 @@ class NoiseKalman(nn.Module):
         self.gain = nn.Parameter(torch.zeros(channels, cores))
         # (channels,): variance of the noise mixed into the worlds, relative to their mean error variance
         self.register_buffer("spread", torch.zeros(channels) if spread is None else spread.float(), persistent=False)
+        # (K, K) bool: core k reads the world of core l (gtc/corenet.py); None: every core reads every core
+        self.register_buffer("reads", reads, persistent=False)
 
     def weights(self, P: torch.Tensor) -> torch.Tensor:
         """The (ridged, non-negative) BLUE weights s (..., K) of the worlds with error covariance P (..., K, K)."""
         r = self.ridge * torch.diagonal(P, dim1=-2, dim2=-1).mean(-1)[..., None, None]
         z = torch.linalg.solve(P + r * torch.eye(self.K, device=P.device), torch.ones_like(P[..., :1]))[..., 0]
         z = z.clamp_min(0.0)
+        return z / z.sum(-1, keepdim=True)
+
+    def local_weights(self, P: torch.Tensor) -> torch.Tensor:
+        """(..., K, K): row k = the same BLUE weights over the worlds core k reads only, zero for the others."""
+        m = self.reads.to(P.dtype)
+        eye = torch.eye(self.K, device=P.device)
+        Pk = P[..., None, :, :] * (m[:, :, None] * m[:, None, :]) + torch.diag_embed(1 - m)  # unread worlds cut off
+        r = self.ridge * torch.diagonal(P, dim1=-2, dim2=-1).mean(-1)[..., None, None, None]
+        z = torch.linalg.solve(Pk + r * eye, m[..., None])[..., 0].clamp_min(0.0) * m
         return z / z.sum(-1, keepdim=True)
 
     def schedule(self, steps: int, noise: bool = False):
@@ -86,8 +101,9 @@ class NoiseKalman(nn.Module):
             Pf.append(P)
             S.append(s)
             V.append(torch.einsum("ck,ckl,cl->c", s, P, s))
-            Cw.append((1 - g) * eye + g * s.detach()[:, None, :])  # what moves the worlds
-            C = (1 - g) * eye + g * s[:, None, :]
+            W = s[:, None, :] if self.reads is None else self.local_weights(P)  # what every core assimilates
+            Cw.append((1 - g) * eye + g * W.detach())  # what moves the worlds
+            C = (1 - g) * eye + g * W
             P = C @ P @ C.mT
             R.append(self.spread * noise * torch.diagonal(P, dim1=-2, dim2=-1).mean(-1))
             P = P + R[-1][:, None, None] * eye

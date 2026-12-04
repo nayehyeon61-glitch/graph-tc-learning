@@ -108,6 +108,41 @@ cover를 Graph V-Net(Li 외, IEEE TMI 2023: node 축소 → 단계마다 graph �
   계단이 남습니다.
 - 모든 단계의 S와 C가 같으면 격자 위의 cover와 같은 계산입니다(테스트).
 
+## Complex network으로 본 core의 연결 (`gtc/corenet.py`, `gtc/netstats.py`)
+
+Newman, *Networks: An Introduction*의 도구를 두 층의 graph에 씁니다.
+
+**core 사이의 network (`--topology`).** Kalman graph의 분석 단계는 core들의 network 위의 결합입니다.
+
+```
+x^k = w^k + g_k (Σ_l W[k,l] w^l − w^k)      W[k,·]: core k가 읽는 세계들의 BLUE 가중치 (합 1)
+x   = (I − G L) w,   L = I − W              L: core network의 graph Laplacian (교재 6.13절)
+```
+
+교재 18.2.2절의 "용수철형" 결합이고, 18.3.1절과 18.4절의 master stability condition이 그대로 cover의 조건이 됩니다.
+세계들 사이의 차이는 L의 고유모드마다 하루에 a(1 − gλ)배가 됩니다(a: core의 오차 성장, g: gain, λ: L의 고유값).
+
+- |a(1 − gλ)| < 1 인 모드: 세계들이 붙어 있습니다(동기화). cover의 폭이 noise가 정하는 값에서 멈춥니다.
+- 그 밖의 모드: 세계들이 그 방향으로 계속 벌어집니다.
+- 구조(λ)와 동역학(a, g)이 분리됩니다. network는 고유값으로만 들어갑니다.
+
+| `--topology` | 누가 누구의 세계를 읽는가 | 차이 모드의 배율 (a = 1.3, g = 0.9; core 4 / 8 / 16개) |
+| --- | --- | --- |
+| `complete` (기본) | 모두가 모두를 (평균장, 지금까지의 cover) | 0.13 / 0.13 / 0.13: 모든 세계를 똑같이 묶음 |
+| `ring` | 원 위의 양옆 이웃 (small-world 모형의 규칙 격자, 15.1절) | 0.52 / 1.07 / 1.24: core가 많으면 먼 세계끼리 벌어짐. 이웃은 가깝고 반대편은 먼, 단계적인 세계 가족 |
+| `smallworld` | ring + 지름길 (`--shortcuts` 확률) | 0.52 / 0.86 / 0.82: 지름길 몇 개가 대수적 연결도 λ₂를 다시 올림 |
+| `star` | 중심 core 하나가 모두를 읽고 모두가 중심을 읽음 (메타 세계와 위성) | 0.72 / 0.72 / 0.72: core 수와 무관 |
+
+core k는 자기가 읽는 세계들만 동화하고(그 세계들에 대한 BLUE), 예측 세계는 언제나 모든 core에서 읽습니다. core가
+2개면 모든 위상이 같습니다. `scripts/export_graph.py`는 학습된 cover의 이 배율을 단계, 채널, 선행일마다 `sync`로
+냅니다(1보다 작으면 그 단계에서 세계들이 묶여 있음).
+
+**core 안의 graph (`scripts/analyze_graph.py`).** 학습된 162 node graph를 방향 있는 가중 network로 보고 잽니다:
+많이 읽히는 node와 정보의 원천과 종착(PageRank 양방향, 7.4절), hub와 authority(7.5절), 상호성(7.10절), 군집
+계수(7.9절), 최단 경로와 지름(8.2절: 메시지 전달 몇 번이면 어느 node 쌍까지 닿는가), 물리 prior만의 graph와 같은
+차수의 무작위 graph와의 비교(small-world 여부, 15.1절), modularity 최대화로 찾은 community(11.8절)와 변수별, 고도별
+분할의 modularity와 assortativity(7.13절).
+
 ## 자료와 평가 (기존 core와 같은 계약)
 
 - ERA5 5.625° (WeatherBench2 64×32, 극 없음), 00/06/12/18 UTC 일평균, 67채널, skt := t2m, tisr 계산값
@@ -126,7 +161,8 @@ DEVICE=cpu WIDTH=8 BATCH=2 ITERS=1500 EXTRA="--compile --ckpt" ARMS=gtc bash scr
 ```
 
 개별 단계: `scripts/train.py`, `scripts/evaluate.py --stats runs/gtc/stats.npz --cores gtc=runs/gtc/core.pt`,
-`scripts/export_graph.py runs/gtc/core.pt` (edge 목록, 그룹별 가중치, 그림).
+`scripts/export_graph.py runs/gtc/core.pt` (edge 목록, 그룹별 가중치, 그림), `scripts/analyze_graph.py runs/gtc/core.pt`
+(complex network 지표).
 
 ## 결과
 
@@ -140,9 +176,11 @@ DEVICE=cpu WIDTH=8 BATCH=2 ITERS=1500 EXTRA="--compile --ckpt" ARMS=gtc bash scr
 | `gtc/model.py` | `CoreGraphConv` (PyG), 처리층, `GraphTendencyNet`, solver를 포함한 `GraphTendencyCore`, core K개의 cover `CoverTendencyCore` |
 | `gtc/kalman.py` | noise의 Kalman graph: 세계들의 오차 공분산 일정, BLUE 가중치, gain, 섞는 noise의 분산, 오차 우도 |
 | `gtc/vnet.py` | 세계들의 V: 구면조화 절단으로 나눈 해상도 단계, 무작위 저해상 세계(noise) |
+| `gtc/corenet.py` | core 사이의 network: 위상(complete, ring, smallworld, star), 동기화 배율 |
+| `gtc/netstats.py` | complex network 지표 (중심성, 경로, 군집, modularity, community) |
 | `gtc/operator.py` | 물리항 G(x) 96개 (정규화, ±5 clamp, 지하 0) |
 | `gtc/physics/`, `gtc/contract.py` | physical_guide_flowmatching `8e97844`의 `pgcfm/physics/{grid,primitive}.py`, `pgcfm/contract.py` 복사본 (수정 없음) |
 | `gtc/data.py` | WeatherBench2 내려받기, 일평균, 통계(평균, 표준편차, 증분, 기후값) |
 | `gtc/experiment.py` | 학습과 채점이 공유하는 준비 |
 | `scripts/` | 내려받기, 학습, 채점, graph 내보내기, 전체 실행 |
-| `tests/` | 메시지 전달(희소 경로 = edge 경로), graph, 물리항 합 = 원시방정식 경향, 지속성 시작, 학습, cover(예측 세계 = S 가중합, C = 단위행렬이면 blend, 균등이면 loop, 모든 부분에 gradient), Kalman graph(BLUE, 우도의 최솟값 = 오차 공분산, 누가 무엇으로 학습되는가, 같은 오차의 세계는 같은 가중치), 세계들의 V(단계의 합 = 세계, 직교, 같은 S와 C면 격자 cover, noise는 하단 단계에만 있고 필터가 그 분산을 셈) |
+| `tests/` | 메시지 전달(희소 경로 = edge 경로), graph, 물리항 합 = 원시방정식 경향, 지속성 시작, 학습, cover(예측 세계 = S 가중합, C = 단위행렬이면 blend, 균등이면 loop, 모든 부분에 gradient), Kalman graph(BLUE, 우도의 최솟값 = 오차 공분산, 누가 무엇으로 학습되는가, 같은 오차의 세계는 같은 가중치), 세계들의 V(단계의 합 = 세계, 직교, 같은 S와 C면 격자 cover, noise는 하단 단계에만 있고 필터가 그 분산을 셈), core network(complete = network 없음, ring에서는 읽는 세계만 동화, 차이 모드의 성장률 = a(1 − gλ), 지름길이 λ₂를 올림), network 지표(작은 graph의 정답) |

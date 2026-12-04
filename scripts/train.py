@@ -59,6 +59,9 @@ def parser():
     p.add_argument("--kalman", action="store_true", help="--cores: readout and coupling from the noise Kalman graph")
     p.add_argument("--cover-lr", type=float, default=1e-2, help="--cores: learning rate of the cover's parameters")
     p.add_argument("--vnet", type=int, default=0, help="--cores: node reductions of the V of the worlds (0: the grid)")
+    p.add_argument("--topology", default="complete", choices=["complete", "ring", "smallworld", "star"],
+                   help="--kalman: the network between the cores, who assimilates whose world (gtc/corenet.py)")
+    p.add_argument("--shortcuts", type=float, default=0.0, help="--topology smallworld: shortcut probability")
     p.add_argument("--noise", type=float, default=0.0,
                    help="--kalman: variance of the low-resolution noise mixed into the worlds at the bottom of the V, "
                         "relative to the worlds' error variance there")
@@ -84,7 +87,8 @@ def main(a):
     va = E.normalized_years(a.data, [a.val_year], mean, std)[a.val_year]
     dyn = torch.tensor(E.DYN)
     cfg = GraphCoreConfig(width=a.width, layers=a.layers, emb=a.emb, topk=a.topk, graph=a.graph, kernel=a.kernel,
-                          gterms=not a.no_gterms, cores=a.cores, kalman=a.kalman, vnet=a.vnet, noise=a.noise)
+                          gterms=not a.no_gterms, cores=a.cores, kalman=a.kalman, vnet=a.vnet, noise=a.noise,
+                          topology=a.topology, shortcuts=a.shortcuts)
     pick = [(y, d) for y in tr for d in rng.choice(len(tr[y]), 16, replace=False)]
     states = torch.stack([tr[y][d, dyn] for y, d in pick])
     core = E.build_core(cfg, a.data, mean, std, inc, scale_states=states)

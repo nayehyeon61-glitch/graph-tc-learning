@@ -25,6 +25,7 @@ from torch_geometric.nn import MessagePassing
 
 from . import contract
 from .graph import N_NODES, N_STATE, CoreGraph
+from .corenet import core_network
 from .kalman import NoiseKalman
 from .operator import N_TERMS, PhysicalTerms
 from .vnet import WorldLevels
@@ -47,6 +48,9 @@ class GraphCoreConfig:
     vnet: int = 0            # cores > 1: node reductions of the V of the worlds (gtc/vnet.py); 0: one level, the grid
     noise: float = 0.0       # kalman: variance of the noise mixed into the worlds at the bottom of the V, relative to
     #                          the error variance of the worlds there (training only)
+    topology: str = "complete"  # kalman: the network between the cores (gtc/corenet.py): complete | ring |
+    #                             smallworld | star
+    shortcuts: float = 0.0   # topology smallworld: probability of a shortcut between two cores of the ring
 
 
 class CoreGraphConv(MessagePassing):
@@ -217,12 +221,14 @@ class CoverTendencyCore(nn.Module):
         self.cfg, self.terms = cfg, terms
         K, J = cfg.cores, cfg.vnet + 1
         assert cfg.kalman or not cfg.noise, "the mixed noise needs the Kalman graph, which says how large it is"
+        assert cfg.kalman or cfg.topology == "complete", "the network between the cores is the Kalman graph's"
         self.cores = nn.ModuleList(GraphTendencyCore(cfg, terms, inc_dyn, static) for _ in range(K))
         self.levels = WorldLevels(static[2, :, 0], static[3, :, 0], cfg.vnet)
         if cfg.kalman:
             spread = torch.zeros(J, contract.N_DYNAMIC)
             spread[-1] = cfg.noise
-            self.filter = NoiseKalman(K, J * contract.N_DYNAMIC, spread=spread.flatten())
+            reads = None if cfg.topology == "complete" else core_network(K, cfg.topology, cfg.shortcuts)
+            self.filter = NoiseKalman(K, J * contract.N_DYNAMIC, spread=spread.flatten(), reads=reads)
         else:
             self.readout = nn.Parameter(torch.zeros(J * contract.N_DYNAMIC, K))
             self.coupling = nn.Parameter(torch.zeros(J * contract.N_DYNAMIC, K, K))
