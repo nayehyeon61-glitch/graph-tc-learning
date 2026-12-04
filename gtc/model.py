@@ -25,6 +25,7 @@ from torch_geometric.nn import MessagePassing
 
 from . import contract
 from .graph import N_NODES, N_STATE, CoreGraph
+from .kalman import NoiseKalman
 from .operator import N_TERMS, PhysicalTerms
 
 TISR_DYN = contract.DYNAMIC_CHANNELS.index(contract.CHANNEL_INDEX["tisr"])
@@ -41,6 +42,7 @@ class GraphCoreConfig:
     kernel: int = 5          # spatial stencil
     gterms: bool = True      # False: the 96 term nodes get zero input (control without the physical terms)
     cores: int = 1           # K > 1: K cores, each a possible world, joined by a learned cover (CoverTendencyCore)
+    kalman: bool = False     # cores > 1: the cover comes from the Kalman graph of the noise (gtc/kalman.py)
 
 
 class CoreGraphConv(MessagePassing):
@@ -188,10 +190,16 @@ class CoverTendencyCore(nn.Module):
         y_c = sum_k S[c, k] w^k_c                      the predicted world, channel c  (S: channel x core)
         x^k_c <- sum_l C[c, k, l] w^l_c                what core k goes on from       (C: channel x core x core)
 
-    S and C are softmax rows of free parameters, learned with the cores. C is the graph between the cores: with
-    C = identity every core runs its own trajectory and the worlds meet only in y (the blend of the tendency-core
-    paper); with every row of C equal to S all cores go on from the predicted world (its loop). Both start
-    uniform, so training starts from the loop of the K-core mean. All cores start from the same analysis x0.
+    C is the graph between the cores: with C = identity every core runs its own trajectory and the worlds meet
+    only in y (the blend of the tendency-core paper); with every row of C equal to S all cores go on from the
+    predicted world (its loop). All cores start from the same analysis x0.
+
+    Two covers:
+      * free (default): S and C are softmax rows of free parameters, the same at every lead, learned with the cores
+        from the forecast error; both start uniform (the loop of the K-core mean).
+      * ``cfg.kalman``: S and C follow from the error covariance of the worlds that a Kalman filter carries through
+        the forecast (gtc/kalman.py): S = the BLUE weights of that day, C = each core's own world plus its gain times
+        the innovation (predicted world - own world). They change with the lead.
     """
 
     def __init__(self, cfg: GraphCoreConfig, terms: PhysicalTerms, inc_dyn: torch.Tensor, static: torch.Tensor):
@@ -199,27 +207,36 @@ class CoverTendencyCore(nn.Module):
         self.cfg, self.terms = cfg, terms
         K = cfg.cores
         self.cores = nn.ModuleList(GraphTendencyCore(cfg, terms, inc_dyn, static) for _ in range(K))
-        self.readout = nn.Parameter(torch.zeros(contract.N_DYNAMIC, K))
-        self.coupling = nn.Parameter(torch.zeros(contract.N_DYNAMIC, K, K))
+        if cfg.kalman:
+            self.filter = NoiseKalman(K, contract.N_DYNAMIC)
+        else:
+            self.readout = nn.Parameter(torch.zeros(contract.N_DYNAMIC, K))
+            self.coupling = nn.Parameter(torch.zeros(contract.N_DYNAMIC, K, K))
 
-    def cover(self):
-        """(S (66, K), C (66, K, K)): rows sum to 1."""
-        return torch.softmax(self.readout, -1), torch.softmax(self.coupling, -1)
+    def cover(self, steps: int):
+        """(S (steps, 66, K), C (steps, 66, K, K), P^f (steps, 66, K, K) or None, v (steps, 66) or None): the
+        readout and the coupling of every day (rows sum to 1), and with the Kalman graph the error covariance of
+        the worlds and the error variance of the predicted world it expects (increment units)."""
+        if self.cfg.kalman:
+            Pf, S, C, v = self.filter.schedule(steps)
+            return S.detach(), C, Pf, v
+        S, C = torch.softmax(self.readout, -1), torch.softmax(self.coupling, -1)
+        return S.expand(steps, -1, -1), C.expand(steps, -1, -1, -1), None, None
 
     def rollout(self, x0: torch.Tensor, doy0: torch.Tensor, steps: int, tisr: Optional[torch.Tensor] = None,
                 worlds: bool = False):
         """The predicted world (B, steps, 66, H, W); with ``worlds`` also the possible worlds
-        (B, steps, K, 66, H, W)."""
-        S, C = self.cover()
+        (B, steps, K, 66, H, W) and P^f of ``cover``."""
+        S, C, Pf, _ = self.cover(steps)
         xs, out, ws = [x0] * len(self.cores), [], []
         for d in range(steps):
             t = None if tisr is None else tisr[:, d]
             w = torch.stack([core.step(x, doy0 + d, t) for core, x in zip(self.cores, xs)], 1)  # (B, K, 66, H, W)
-            out.append(torch.einsum("ck,bkchw->bchw", S, w))
-            xs = torch.einsum("ckl,blchw->bkchw", C, w).unbind(1)
+            out.append(torch.einsum("ck,bkchw->bchw", S[d], w))
+            xs = torch.einsum("ckl,blchw->bkchw", C[d], w).unbind(1)
             ws.append(w)
         y = torch.stack(out, 1)
-        return (y, torch.stack(ws, 1)) if worlds else y
+        return (y, torch.stack(ws, 1), Pf) if worlds else y
 
 
 def nets(core) -> list:

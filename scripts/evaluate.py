@@ -5,9 +5,11 @@ climatology of the training years.
 
     python scripts/evaluate.py --data data/era5_5p625 --stats runs/gtc/stats.npz --cores gtc=runs/gtc/core.pt
 
-A cover of K cores (train.py --cores K) is scored as its predicted world (``name``) and as each of its possible
-worlds (``name/core<k>``), with ``cover``: the area-weighted share of the points of the 65 scored channels where
-the truth lies inside the range of the K worlds, per lead.
+A cover of K cores (train.py --cores K) is scored as its predicted world (``name``), as each of its possible
+worlds (``name/core<k>``) and as their plain mean (``name/mean``: what the learned readout adds), with ``cover``:
+the area-weighted share of the points of the 65 scored channels where the truth lies inside the range of the K
+worlds, per lead. With the Kalman graph (--kalman) also ``sigma``: the RMSE the filter expects of the predicted
+world per lead and channel; the printed ``sigma/rmse`` is its ratio to the actual RMSE (1 = calibrated noise).
 """
 
 import argparse
@@ -78,7 +80,7 @@ def main():
                 tis = torch.from_numpy(np.stack([tez[k + 1:k + 1 + L, E.TISR] for k in j])).to(a.device)
                 doy = torch.tensor(j, device=a.device)
                 if K > 1:
-                    y, ws = core.rollout(x0[:, dyn], doy, L, tis, worlds=True)
+                    y, ws, _ = core.rollout(x0[:, dyn], doy, L, tis, worlds=True)
                     ys = [y] + list(ws.unbind(2))
                 else:
                     ys = [core.rollout(x0[:, dyn], doy, L, tis)]
@@ -89,9 +91,18 @@ def main():
         if K > 1:
             for k in range(K):
                 res[f"{name}/core{k}"] = metrics(preds[k + 1])
+            res[f"{name}/mean"] = metrics(np.mean(preds[1:], 0))
             lo, hi = np.minimum.reduce(preds[1:]), np.maximum.reduce(preds[1:])
             inside = ((truth >= lo) & (truth <= hi))[:, :, SCORED]
             res[name]["cover"] = (inside * w).mean((0, 2, 3, 4)).tolist()
+            if core.cfg.kalman:  # the filter's own expectation of the error of the predicted world
+                with torch.no_grad():
+                    v = core.cover(L)[3].cpu().numpy()  # (L, 66), increment units
+                sig = np.zeros((L, contract.N_CHANNELS))
+                sig[:, E.DYN] = np.sqrt(v) * inc[E.DYN] * (std[E.DYN] + EPS)
+                res[name]["sigma"] = sig.tolist()
+                ratio = sig[:, SCORED] / np.array(res[name]["rmse"])[:, SCORED]
+                res[name]["sigma_over_rmse"] = ratio.mean(1).tolist()
     names = contract.CHANNEL_NAMES
     ls = [q for q in (0, 2, 4, 9) if q < L]
     print(f"test {a.test_year}, {len(ics)} ICs; nRMSE (65 ch) / ACC at days " + "/".join(str(q + 1) for q in ls))
@@ -100,7 +111,8 @@ def main():
         print(f"{k:14s} nrmse " + "/".join(f"{e['nrmse'][q]:.3f}" for q in ls)
               + "  acc " + "/".join(f"{e['acc_mean'][q]:.3f}" for q in ls) + "  "
               + " ".join(f"{n}:" + "/".join(f"{r[q, names.index(n)]:.3g}" for q in ls) for n in SHOW)
-              + ("  cover " + "/".join(f"{e['cover'][q]:.3f}" for q in ls) if "cover" in e else ""))
+              + ("  cover " + "/".join(f"{e['cover'][q]:.3f}" for q in ls) if "cover" in e else "")
+              + ("  sigma/rmse " + "/".join(f"{e['sigma_over_rmse'][q]:.2f}" for q in ls) if "sigma" in e else ""))
     out = a.out or os.path.join(os.path.dirname(a.cores[0].split("=", 1)[1]) if a.cores else ".", "score.json")
     with open(out, "w") as f:
         json.dump(dict(test_year=a.test_year, ics=int(len(ics)), leads=L, channels=names, arms=res), f)

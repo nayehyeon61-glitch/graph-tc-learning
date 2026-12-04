@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# The 4-year ERA5 5.625 deg experiment end to end: download, the graph core, the cover of two cores (possible
-# worlds) and the two controls, scores, graphs.
+# The 4-year ERA5 5.625 deg experiment end to end: download, the graph core, the covers of two cores (possible
+# worlds; free cover and Kalman graph of the noise) and the two controls, scores, graphs.
 #   bash scripts/run_4y.sh                 # GPU defaults (width 32, batch 8, 3000 iterations)
 #   DEVICE=cpu WIDTH=8 BATCH=2 ITERS=1500 EXTRA="--compile --ckpt" bash scripts/run_4y.sh
 set -euo pipefail
@@ -12,7 +12,7 @@ WIDTH=${WIDTH:-32}
 BATCH=${BATCH:-8}
 ITERS=${ITERS:-3000}
 EXTRA=${EXTRA:-}
-ARMS=${ARMS:-"gtc gtc_cover gtc_prior gtc_nog"}
+ARMS=${ARMS:-"gtc gtc_kalman gtc_cover gtc_prior gtc_nog"}
 python scripts/download_era5.py --out "$DATA" --years 2012 2013 2014 2015 2016 2017
 common="--data $DATA --device $DEVICE --width $WIDTH --batch $BATCH --iters $ITERS $EXTRA"
 cores=()
@@ -20,6 +20,7 @@ for arm in $ARMS; do
   case $arm in
     gtc)       opts="" ;;
     gtc_cover) opts="--cores 2" ;;         # two cores = two possible worlds, their cover learned with them
+    gtc_kalman) opts="--cores 2 --kalman" ;;  # the same with the cover from the Kalman graph of the noise
     gtc_prior) opts="--graph prior" ;;     # control: the physics prior edges only
     gtc_nog)   opts="--no-gterms" ;;       # control: the 96 term nodes without the physical terms
     *) echo "unknown arm $arm"; exit 1 ;;

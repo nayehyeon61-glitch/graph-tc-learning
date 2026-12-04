@@ -48,10 +48,33 @@ double core(따로 학습한 core 둘을 채널별 가중치로 섞고 되먹임
 
 - **C가 core 사이의 graph입니다.** C = 단위행렬이면 각 core가 자기 궤적을 굴리고 y에서만 만나고(논문의 blend), C의
   모든 행이 S와 같으면 모두가 예측 세계에서 이어 갑니다(논문의 loop). 둘 다 균등에서 시작하고 학습이 정합니다.
-- **동시 학습.** core K개, S, C를 하나의 손실로 학습합니다: 예측 세계의 rollout 오차 + `--world-loss`(기본 0.5) ×
+- **동시 학습.** core K개, S, C를 하나의 손실로 학습합니다(S와 C는 자유 매개변수이거나, 아래 Kalman graph에서 나옵니다): 예측 세계의 rollout 오차 + `--world-loss`(기본 0.5) ×
   가능 세계들의 평균 rollout 오차. 뒤의 항은 각 core가 혼자서도 성립하는 세계로 남게 합니다.
 - **cover 지표.** 채점은 예측 세계, 각 core의 세계(`이름/core<k>`), 그리고 `cover`(실제 값이 K개 세계의 범위 안에 있는
   점의 면적 가중 비율, 선행별)를 냅니다.
+
+## Noise의 Kalman graph (`--cores K --kalman`)
+
+core 사이의 연결과 message passing을 Kalman filter로 정합니다 (`gtc/kalman.py`, 표기는 Asch, Bocquet, Nodet,
+*Data Assimilation* 3.2.5절 BLUE, 3.4절 Kalman filter). 필터의 상태는 채널마다 K개 세계의 오차 벡터이고 공분산은
+P(K × K, 하루 증분 분산 단위)입니다. 모든 core가 같은 분석장에서 출발하므로 P₀ = p₀·11ᵀ입니다.
+
+```
+예보   P^f = A P^a Aᵀ + Q                A = diag(a_k): core k의 오차 성장, Q = LLᵀ: core들의 model noise (상관 포함)
+BLUE   s = P^f⁻¹1 / (1ᵀP^f⁻¹1)           (음수 가중치는 0으로) 예측 세계 y = Σ_k s_k w^k, 기대 오차 분산 v = sᵀP^f s
+분석   x^k = w^k + g_k (y − w^k)          core k가 받는 message = innovation (예측 세계 − 자기 세계), g_k = gain
+       P^a = C P^f Cᵀ,  C = (I − G) + G·1sᵀ      g = 0: blend, g = 1: loop
+```
+
+- 초기 시각 뒤에는 관측이 없으므로, 예보 중에 core가 동화할 수 있는 자료는 다른 core의 세계뿐입니다. 그 동화가 core
+  사이의 message passing입니다.
+- **noise의 동화는 학습에서 일어납니다.** p₀, A, Q는 세계들의 실제 오차에 대한 Gaussian 우도(`innovation_nll`)로 맞추고,
+  가중치 s는 그 공분산을 따릅니다. 예측 오차는 core와 gain g를 학습하고, 우도는 noise 모델만 학습합니다(서로 gradient
+  없음).
+- S와 C가 선행일마다 달라지고(논문의 선행별 blend), 예측 세계의 기대 오차 σ = √v가 함께 나옵니다. 채점은
+  `sigma/rmse`(1이면 noise가 보정됨)와 두 세계의 단순 평균(`이름/mean`)을 같이 냅니다.
+- 아직 P는 상태와 무관합니다(모든 예보에 같은 일정). 초기 시각 이전 며칠의 innovation으로 Q를 그날의 흐름에 맞추는
+  적응형(교재 3.5.2절), 층마다 hidden 수준의 core 간 message, 물리 graph edge로 국소화한 채널 간 gain은 다음 단계입니다.
 
 ## 자료와 평가 (기존 core와 같은 계약)
 
@@ -65,7 +88,7 @@ double core(따로 학습한 core 둘을 채널별 가중치로 섞고 되먹임
 pip install -r requirements.txt
 python -m pytest                                   # 단위 테스트 (합성 자료)
 python scripts/download_era5.py --out data/era5_5p625   # 2012~2017, 약 2분, 1.2 GB
-bash scripts/run_4y.sh                             # GPU: 단일 core, cover(core 2개), 대조 2개, 채점, graph 내보내기
+bash scripts/run_4y.sh                             # GPU: 단일 core, Kalman cover와 자유 cover(core 2개), 대조 2개, 채점, graph 내보내기
 # CPU (작은 설정)
 DEVICE=cpu WIDTH=8 BATCH=2 ITERS=1500 EXTRA="--compile --ckpt" ARMS=gtc bash scripts/run_4y.sh
 ```
@@ -83,9 +106,10 @@ DEVICE=cpu WIDTH=8 BATCH=2 ITERS=1500 EXTRA="--compile --ckpt" ARMS=gtc bash scr
 | --- | --- |
 | `gtc/graph.py` | node 목록, 물리 prior, 학습되는 feature matrix와 adjacency (`CoreGraph`) |
 | `gtc/model.py` | `CoreGraphConv` (PyG), 처리층, `GraphTendencyNet`, solver를 포함한 `GraphTendencyCore`, core K개의 cover `CoverTendencyCore` |
+| `gtc/kalman.py` | noise의 Kalman graph: 세계들의 오차 공분산 일정, BLUE 가중치, gain, 오차 우도 |
 | `gtc/operator.py` | 물리항 G(x) 96개 (정규화, ±5 clamp, 지하 0) |
 | `gtc/physics/`, `gtc/contract.py` | physical_guide_flowmatching `8e97844`의 `pgcfm/physics/{grid,primitive}.py`, `pgcfm/contract.py` 복사본 (수정 없음) |
 | `gtc/data.py` | WeatherBench2 내려받기, 일평균, 통계(평균, 표준편차, 증분, 기후값) |
 | `gtc/experiment.py` | 학습과 채점이 공유하는 준비 |
 | `scripts/` | 내려받기, 학습, 채점, graph 내보내기, 전체 실행 |
-| `tests/` | 메시지 전달(희소 경로 = edge 경로), graph, 물리항 합 = 원시방정식 경향, 지속성 시작, 학습, cover(예측 세계 = S 가중합, C = 단위행렬이면 blend, 균등이면 loop, 모든 부분에 gradient) |
+| `tests/` | 메시지 전달(희소 경로 = edge 경로), graph, 물리항 합 = 원시방정식 경향, 지속성 시작, 학습, cover(예측 세계 = S 가중합, C = 단위행렬이면 blend, 균등이면 loop, 모든 부분에 gradient), Kalman graph(BLUE, 우도의 최솟값 = 오차 공분산, 누가 무엇으로 학습되는가) |

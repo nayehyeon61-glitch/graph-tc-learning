@@ -110,14 +110,14 @@ def test_training_reduces_loss():
     assert losses[-1] < 0.7 * losses[0]
 
 
-def make_cover(K=2):
+def make_cover(K=2, **kw):
     from gtc.model import CoverTendencyCore
     T = terms()
     T.fit_scale(smooth_state(4, seed=1))
     lat = torch.tensor(np.deg2rad(LAT), dtype=torch.float32).view(H, 1).expand(H, W)
     static = torch.stack([torch.zeros(H, W), torch.zeros(H, W), torch.sin(lat), torch.cos(lat)])
-    return CoverTendencyCore(GraphCoreConfig(width=8, layers=2, emb=8, topk=6, cores=K), T, torch.full((66,), 0.3),
-                             static)
+    return CoverTendencyCore(GraphCoreConfig(width=8, layers=2, emb=8, topk=6, cores=K, **kw), T,
+                             torch.full((66,), 0.3), static)
 
 
 def test_cover_worlds_readout_and_core_graph():
@@ -130,17 +130,17 @@ def test_cover_worlds_readout_and_core_graph():
     x, doy, tis = smooth_state(), torch.tensor([10, 200]), torch.randn(2, 2, H, W)
     with torch.no_grad():
         cover.readout[:, 0] = 1.0
-        S, _ = cover.cover()
-        y, w = cover.rollout(x, doy, 2, tis, worlds=True)
+        S = cover.cover(2)[0]
+        y, w, _ = cover.rollout(x, doy, 2, tis, worlds=True)
         assert w.shape == (2, 2, 2, 66, H, W) and not torch.allclose(w[:, :, 0], w[:, :, 1])
-        assert torch.allclose(y, torch.einsum("ck,bdkchw->bdchw", S, w), atol=1e-5)
+        assert torch.allclose(y, torch.einsum("dck,bdkchw->bdchw", S, w), atol=1e-5)
         assert torch.allclose(y[:, :, 62], tis)
         # loop: both cores start day 2 from the mean of the two day-1 worlds
         mean1 = w[:, 0].mean(1)
         assert torch.allclose(w[:, 1, 0], cover.cores[0].step(mean1, doy + 1, tis[:, 1]), atol=1e-5)
         # blend: with C = identity each core is its own rollout
         cover.coupling.copy_(torch.eye(2).log().clamp_min(-50.0).expand(66, 2, 2))
-        _, w = cover.rollout(x, doy, 2, tis, worlds=True)
+        _, w, _ = cover.rollout(x, doy, 2, tis, worlds=True)
         for k in range(2):
             assert torch.allclose(w[:, :, k], cover.cores[k].rollout(x, doy, 2, tis), atol=1e-5)
 
@@ -153,7 +153,7 @@ def test_cover_trains_all_parts_together():
     opt = torch.optim.Adam(cover.parameters(), 3e-3)
     doy, losses = torch.tensor([5, 6]), []
     for _ in range(20):
-        y, w = cover.rollout(x, doy, 2, worlds=True)
+        y, w, _ = cover.rollout(x, doy, 2, worlds=True)
         loss = ((y[:, :1] - target) ** 2).mean() + ((y[:, 1:] - target) ** 2).mean() \
             + 0.5 * ((w - target[:, :, None]) ** 2).mean()
         opt.zero_grad()
@@ -163,3 +163,56 @@ def test_cover_trains_all_parts_together():
     assert losses[-1] < losses[0]
     for p in (cover.readout, cover.coupling, cover.cores[0].net.graph.emb, cover.cores[1].net.graph.emb):
         assert p.grad is not None and p.grad.abs().sum() > 0
+
+
+def test_kalman_schedule_is_a_blue():
+    from gtc.kalman import NoiseKalman
+    f = NoiseKalman(3, 5)
+    Pf, S, C, v = f.schedule(4)
+    assert Pf.shape == (4, 5, 3, 3) and torch.linalg.eigvalsh(Pf).min() > 0
+    assert torch.allclose(S, torch.full_like(S, 1 / 3), atol=1e-5)  # cores with the same noise: the mean world
+    assert torch.allclose(C.sum(-1), torch.ones(4, 5, 3), atol=1e-5)
+    assert (v[1:] > v[:-1]).all()  # the error of the predicted world grows with the lead
+    with torch.no_grad():  # core 0 with less noise of its own gets the larger weight, and the BLUE beats every core
+        f.noise[:, 1, 1] *= 2.0
+        f.noise[:, 2, 2] *= 3.0
+        f.gain.fill_(-20.0)  # blend: the cores keep their own worlds, the analysis leaves P as it is
+    Pf, S, C, v = f.schedule(3)
+    assert (S[..., 0] > S[..., 1]).all() and (S[..., 1] > S[..., 2]).all() and (S >= 0).all()
+    assert (v <= torch.diagonal(Pf, dim1=-2, dim2=-1).min(-1).values + 1e-6).all()
+    assert torch.allclose(C, torch.eye(3).expand_as(C), atol=1e-6)
+
+
+def test_innovation_nll_is_smallest_at_the_error_covariance():
+    from gtc.kalman import innovation_nll
+    torch.manual_seed(0)
+    true = torch.tensor([[1.0, 0.8], [0.8, 1.5]])
+    err = (torch.randn(4, 1, 1, 64, 64, 2) @ torch.linalg.cholesky(true).T).permute(0, 1, 5, 2, 3, 4)  # (B,D,K,C,H,W)
+    w = torch.ones(64, 1)
+    E = torch.einsum("bdkchw,bdlchw->dckl", err, err) / (4 * 64 * 64)
+    at = innovation_nll(E, err, w)
+    for other in (2.0 * E, 0.5 * E, E * torch.tensor([[1.0, 0.5], [0.5, 1.0]])):
+        assert at < innovation_nll(other, err, w)
+    assert torch.allclose(E[0, 0], true, atol=0.1)
+
+
+def test_kalman_cover_who_learns_from_what():
+    """The forecast error trains the cores and the gains; the likelihood of the errors trains the noise model."""
+    from gtc.kalman import innovation_nll
+    torch.manual_seed(0)
+    cover = make_cover(2, kalman=True)
+    for core in cover.cores:
+        torch.nn.init.normal_(core.net.head.weight, std=0.5)
+    x, doy = smooth_state(2), torch.tensor([5, 6])
+    target = (x + 0.05 * torch.roll(x, 1, -1))[:, None]
+    y, w, Pf = cover.rollout(x, doy, 2, worlds=True)
+    S = cover.cover(2)[0]
+    assert torch.allclose(y, torch.einsum("dck,bdkchw->bdchw", S, w), atol=1e-5) and Pf.shape == (2, 66, 2, 2)
+    ((y - target) ** 2).mean().backward(retain_graph=True)
+    f = cover.filter
+    assert f.gain.grad.abs().sum() > 0 and cover.cores[0].net.graph.emb.grad.abs().sum() > 0
+    assert f.noise.grad is None and f.growth.grad is None and f.p0.grad is None
+    emb_grad = cover.cores[0].net.graph.emb.grad.clone()
+    innovation_nll(Pf, (w - target[:, :, None]) / 0.3, torch.ones(H, 1)).backward()
+    assert f.noise.grad.abs().sum() > 0 and f.growth.grad.abs().sum() > 0 and f.p0.grad.abs().sum() > 0
+    assert torch.equal(cover.cores[0].net.graph.emb.grad, emb_grad)  # no gradient from the likelihood to the cores

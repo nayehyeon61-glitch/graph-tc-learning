@@ -1,0 +1,78 @@
+"""The Kalman graph of the noise: the error covariance of the K possible worlds, carried through the forecast, and
+the messages the cores exchange because of it.
+
+Notation of Asch, Bocquet and Nodet, Data Assimilation (2016), sections 3.2.5 (BLUE) and 3.4 (Kalman filter). For
+one channel the filter's state is the error vector of the K worlds, e = (w^1 - x^t, ..., w^K - x^t), with covariance
+P (K x K) in units of the channel's daily increment variance. All cores start from the same analysis, so
+P_0 = p0 1 1^T. Every day:
+
+    forecast   P^f = A P^a A^T + Q      A = diag(a_k): growth of core k's own error over a day
+                                        Q = L L^T + floor I: the model noise of the cores, correlated between them
+    BLUE       s = P^f^-1 1 / (1^T P^f^-1 1), negative weights set to zero and renormalized
+               y = sum_k s_k w^k        the predicted world;  v = s^T P^f s its error variance
+    analysis   x^k = w^k + g_k (y - w^k)        every core assimilates the other worlds: the innovation y - w^k is
+                                                the message core k receives over the core graph, g_k its gain
+               P^a = C P^f C^T,  C = (I - G) + G 1 s^T    (g = 0: the cores keep their own worlds, the blend;
+                                                           g = 1: all go on from the predicted world, the loop)
+
+After the initial time no observation exists, so the only data a core can assimilate during a forecast are the other
+worlds. The noise itself is assimilated in training: p0, a and L are fitted by the Gaussian likelihood of the worlds'
+errors against the truth (``innovation_nll``), i.e. the filter learns how large and how correlated the cores' errors
+are at every lead, and the weights s follow from that. The weights enter the forecast without gradient, so the
+forecast error trains the cores and the gains g, and the likelihood trains the noise.
+
+P does not depend on the state: one schedule of weights per channel and lead for all forecasts. Making Q follow the
+innovations of the days before the initial time (the book's adaptive scheme, section 3.5.2) is the next step.
+"""
+
+import math
+
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+
+class NoiseKalman(nn.Module):
+    def __init__(self, cores: int, channels: int, p0: float = 0.01, q0: float = 1.0, rho: float = 0.9,
+                 floor: float = 1e-3):
+        super().__init__()
+        self.K, self.floor = cores, floor
+        inv_softplus = lambda v: math.log(math.expm1(v))  # noqa: E731
+        self.p0 = nn.Parameter(torch.full((channels,), inv_softplus(p0)))
+        self.growth = nn.Parameter(torch.full((channels, cores), inv_softplus(1.0)))
+        L = torch.linalg.cholesky(rho * torch.ones(cores, cores) + (1 - rho) * torch.eye(cores)) * math.sqrt(q0)
+        self.noise = nn.Parameter(L.expand(channels, cores, cores).clone())
+        self.gain = nn.Parameter(torch.zeros(channels, cores))
+
+    def schedule(self, steps: int):
+        """(P^f (steps, C, K, K), s (steps, C, K), coupling C of the worlds (steps, C, K, K), v (steps, C))."""
+        eye = torch.eye(self.K, device=self.p0.device)
+        a, g = F.softplus(self.growth), torch.sigmoid(self.gain)[:, :, None]
+        L = torch.tril(self.noise)
+        Q = L @ L.mT + self.floor * eye
+        P = F.softplus(self.p0)[:, None, None] * torch.ones_like(eye)
+        Pf, S, Cw, V = [], [], [], []
+        for _ in range(steps):
+            P = a[:, :, None] * P * a[:, None, :] + Q
+            z = torch.linalg.solve(P, torch.ones_like(P[..., :1]))[..., 0].clamp_min(0.0)
+            s = z / z.sum(-1, keepdim=True)
+            Pf.append(P)
+            S.append(s)
+            V.append(torch.einsum("ck,ckl,cl->c", s, P, s))
+            Cw.append((1 - g) * eye + g * s.detach()[:, None, :])  # what moves the worlds
+            C = (1 - g) * eye + g * s[:, None, :]
+            P = C @ P @ C.mT
+        return torch.stack(Pf), torch.stack(S), torch.stack(Cw), torch.stack(V)
+
+
+def innovation_nll(Pf: torch.Tensor, err: torch.Tensor, w: torch.Tensor) -> torch.Tensor:
+    """Gaussian negative log-likelihood, per world, of the worlds' errors under N(0, P^f).
+
+    Pf (D, C, K, K); err (B, D, K, C, H, W) = (world - truth) in the filter's units; w area weights (H, 1) with
+    mean 1. The errors are data here (no gradient to the cores): only the noise model learns from this term."""
+    B, D, K, C, H, W = err.shape
+    E = torch.einsum("bdkchw,bdlchw->dckl", err * w, err).detach() / (B * H * W)
+    chol = torch.linalg.cholesky(Pf)
+    logdet = 2 * torch.log(torch.diagonal(chol, dim1=-2, dim2=-1)).sum(-1)
+    trace = torch.diagonal(torch.cholesky_solve(E, chol), dim1=-2, dim2=-1).sum(-1)
+    return 0.5 * (logdet + trace).mean() / K

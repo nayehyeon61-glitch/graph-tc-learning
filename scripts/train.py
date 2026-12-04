@@ -8,11 +8,14 @@ channels in units of the daily increment std, AdamW (lr 4e-4, weight decay 1e-3)
     python scripts/train.py --out runs/gtc_prior --graph prior        # control: only the physics prior edges
     python scripts/train.py --out runs/gtc_nog --no-gterms            # control: term nodes without input
     python scripts/train.py --out runs/gtc_cover --cores 2            # two cores (possible worlds) and their cover
+    python scripts/train.py --out runs/gtc_kalman --cores 2 --kalman  # the cover from the Kalman graph of the noise
 
 ``--cores K`` (gtc.model.CoverTendencyCore): the K cores, their feature matrices and graphs, the readout S and the
 graph between the cores C are trained together. The loss is the rollout error of the predicted world plus
 ``--world-loss`` times the mean rollout error of the K possible worlds, so that every core stays a forecast of
-its own.
+its own. ``--kalman`` (gtc/kalman.py): S and C come from the error covariance of the worlds that a Kalman filter
+carries through the forecast; its noise model is fitted by the likelihood of the worlds' errors (added to the loss,
+no gradient to the cores). The few parameters of the cover move with their own learning rate ``--cover-lr``.
 """
 
 import argparse
@@ -26,6 +29,7 @@ import torch
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from gtc import experiment as E  # noqa: E402
+from gtc.kalman import innovation_nll  # noqa: E402
 from gtc.model import GraphCoreConfig, nets  # noqa: E402
 
 
@@ -48,6 +52,8 @@ def parser():
     p.add_argument("--no-gterms", action="store_true")
     p.add_argument("--cores", type=int, default=1, help="K > 1: K cores (possible worlds) joined by a learned cover")
     p.add_argument("--world-loss", type=float, default=0.5, help="--cores: weight of the cores' own rollout errors")
+    p.add_argument("--kalman", action="store_true", help="--cores: readout and coupling from the noise Kalman graph")
+    p.add_argument("--cover-lr", type=float, default=1e-2, help="--cores: learning rate of the cover's parameters")
     p.add_argument("--ckpt", action="store_true", help="gradient checkpointing per layer (less memory)")
     p.add_argument("--compile", action="store_true", help="torch.compile every processor layer (CPU: about 1.6x faster)")
     p.add_argument("--log-every", type=int, default=50)
@@ -70,7 +76,7 @@ def main(a):
     va = E.normalized_years(a.data, [a.val_year], mean, std)[a.val_year]
     dyn = torch.tensor(E.DYN)
     cfg = GraphCoreConfig(width=a.width, layers=a.layers, emb=a.emb, topk=a.topk, graph=a.graph, kernel=a.kernel,
-                          gterms=not a.no_gterms, cores=a.cores)
+                          gterms=not a.no_gterms, cores=a.cores, kalman=a.kalman)
     pick = [(y, d) for y in tr for d in rng.choice(len(tr[y]), 16, replace=False)]
     states = torch.stack([tr[y][d, dyn] for y, d in pick])
     core = E.build_core(cfg, a.data, mean, std, inc, scale_states=states)
@@ -82,7 +88,10 @@ def main(a):
             for m in net.layers:
                 m.compile()  # in place: the state dict keeps its keys
     n_par = sum(p.numel() for p in core.parameters())
-    opt = torch.optim.AdamW(core.parameters(), lr=a.lr, weight_decay=1e-3)
+    cover = [p for n, p in core.named_parameters() if not n.startswith(("cores.", "net."))]  # S, C or the filter
+    rest = [p for n, p in core.named_parameters() if n.startswith(("cores.", "net."))]
+    opt = torch.optim.AdamW([dict(params=rest)] + ([dict(params=cover, lr=a.cover_lr, weight_decay=0.0)] if cover else []),
+                            lr=a.lr, weight_decay=1e-3)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, a.iters)
     s_dyn = torch.as_tensor(inc[E.DYN], dtype=torch.float32).view(1, 1, -1, 1, 1).to(dev)
     scd = torch.tensor(E.SCORED_DYN, device=dev)
@@ -110,9 +119,15 @@ def main(a):
         if a.cores == 1:
             e = mse(core.rollout(x, doy, K, tis), tg)
             return (e, e) if parts else e
-        y, w = core.rollout(x, doy, K, tis, worlds=True)
+        y, w, Pf = core.rollout(x, doy, K, tis, worlds=True)
         e, ew = mse(y, tg), mse(w, tg)
-        return (e, ew) if parts else e + a.world_loss * ew
+        if parts:
+            return e, ew
+        loss = e + a.world_loss * ew
+        if Pf is not None:  # the noise model learns the size and the correlation of the worlds' errors
+            err = (w - tg[:, :, None]).index_select(-3, scd) / s_dyn[:, :, scd]
+            loss = loss + innovation_nll(Pf[:, scd], err, wl[0, 0, 0])
+        return loss
 
     def validate():
         core.eval()
