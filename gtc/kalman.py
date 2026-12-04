@@ -7,7 +7,11 @@ P (K x K) in units of the channel's daily increment variance. All cores start fr
 P_0 = p0 1 1^T. Every day:
 
     forecast   P^f = A P^a A^T + Q      A = diag(a_k): growth of core k's own error over a day
-                                        Q = L L^T + floor I: the model noise of the cores, correlated between them
+                                        Q = exp(N) + floor I, N symmetric: the model noise of the cores, correlated
+                                        between them. The matrix logarithm N treats every core the same way; a
+                                        Cholesky factor of Q does not (its first core is special), and with it Adam
+                                        tilted the weights of two worlds with the same errors to 0.85 / 0.15 within
+                                        six steps before coming back.
     BLUE       s = (P^f + r I)^-1 1, negative weights set to zero, normalized to sum 1
                y = sum_k s_k w^k        the predicted world;  v = s^T P^f s its error variance
                r = ridge x mean variance of the worlds: while the worlds' errors are nearly the same (the start of
@@ -20,10 +24,20 @@ P_0 = p0 1 1^T. Every day:
                                                            g = 1: all go on from the predicted world, the loop)
 
 After the initial time no observation exists, so the only data a core can assimilate during a forecast are the other
-worlds. The noise itself is assimilated in training: p0, a and L are fitted by the Gaussian likelihood of the worlds'
+worlds. The noise itself is assimilated in training: p0, a and N are fitted by the Gaussian likelihood of the worlds'
 errors against the truth (``innovation_nll``), i.e. the filter learns how large and how correlated the cores' errors
 are at every lead, and the weights s follow from that. The weights enter the forecast without gradient, so the
 forecast error trains the cores and the gains g, and the likelihood trains the noise.
+
+Noise mixed into the worlds (``spread``): after the analysis, a noise of variance r = spread x mean variance of the
+worlds, independent between the cores, can be added to what every core goes on from. It is in the filter exactly:
+
+    P^a <- P^a + r I
+
+which is what the ridge of the BLUE assumes without doing it (a ridge r I on P is the covariance of an independent
+noise in every world). The ridge keeps the weights from picking a side; the noise does it by really spreading the
+worlds, and the cores learn to go on from spread worlds. Which noise is mixed in is the cover's choice
+(gtc/vnet.py: a random low-resolution world at the bottom of the V).
 
 P does not depend on the state: one schedule of weights per channel and lead for all forecasts. Making Q follow the
 innovations of the days before the initial time (the book's adaptive scheme, section 3.5.2) is the next step.
@@ -38,15 +52,17 @@ import torch.nn.functional as F
 
 class NoiseKalman(nn.Module):
     def __init__(self, cores: int, channels: int, p0: float = 0.01, q0: float = 1.0, rho: float = 0.9,
-                 floor: float = 1e-3, ridge: float = 0.05):
+                 floor: float = 1e-3, ridge: float = 0.05, spread: torch.Tensor = None):
         super().__init__()
         self.K, self.floor, self.ridge = cores, floor, ridge
         inv_softplus = lambda v: math.log(math.expm1(v))  # noqa: E731
         self.p0 = nn.Parameter(torch.full((channels,), inv_softplus(p0)))
         self.growth = nn.Parameter(torch.full((channels, cores), inv_softplus(1.0)))
-        L = torch.linalg.cholesky(rho * torch.ones(cores, cores) + (1 - rho) * torch.eye(cores)) * math.sqrt(q0)
-        self.noise = nn.Parameter(L.expand(channels, cores, cores).clone())
+        lam, U = torch.linalg.eigh(q0 * (rho * torch.ones(cores, cores) + (1 - rho) * torch.eye(cores)))
+        self.noise = nn.Parameter(((U * lam.log()) @ U.T).expand(channels, cores, cores).clone())  # log Q
         self.gain = nn.Parameter(torch.zeros(channels, cores))
+        # (channels,): variance of the noise mixed into the worlds, relative to their mean error variance
+        self.register_buffer("spread", torch.zeros(channels) if spread is None else spread.float(), persistent=False)
 
     def weights(self, P: torch.Tensor) -> torch.Tensor:
         """The (ridged, non-negative) BLUE weights s (..., K) of the worlds with error covariance P (..., K, K)."""
@@ -55,14 +71,15 @@ class NoiseKalman(nn.Module):
         z = z.clamp_min(0.0)
         return z / z.sum(-1, keepdim=True)
 
-    def schedule(self, steps: int):
-        """(P^f (steps, C, K, K), s (steps, C, K), coupling C of the worlds (steps, C, K, K), v (steps, C))."""
+    def schedule(self, steps: int, noise: bool = False):
+        """(P^f (steps, C, K, K), s (steps, C, K), coupling C of the worlds (steps, C, K, K), v (steps, C),
+        r (steps, C)): r[d] is the variance of the noise mixed into the worlds after the analysis of day d + 1
+        (zero unless ``noise``: a forecast without the noise does not count it)."""
         eye = torch.eye(self.K, device=self.p0.device)
         a, g = F.softplus(self.growth), torch.sigmoid(self.gain)[:, :, None]
-        L = torch.tril(self.noise)
-        Q = L @ L.mT + self.floor * eye
+        Q = torch.linalg.matrix_exp(0.5 * (self.noise + self.noise.mT)) + self.floor * eye
         P = F.softplus(self.p0)[:, None, None] * torch.ones_like(eye)
-        Pf, S, Cw, V = [], [], [], []
+        Pf, S, Cw, V, R = [], [], [], [], []
         for _ in range(steps):
             P = a[:, :, None] * P * a[:, None, :] + Q
             s = self.weights(P)
@@ -72,7 +89,9 @@ class NoiseKalman(nn.Module):
             Cw.append((1 - g) * eye + g * s.detach()[:, None, :])  # what moves the worlds
             C = (1 - g) * eye + g * s[:, None, :]
             P = C @ P @ C.mT
-        return torch.stack(Pf), torch.stack(S), torch.stack(Cw), torch.stack(V)
+            R.append(self.spread * noise * torch.diagonal(P, dim1=-2, dim2=-1).mean(-1))
+            P = P + R[-1][:, None, None] * eye
+        return torch.stack(Pf), torch.stack(S), torch.stack(Cw), torch.stack(V), torch.stack(R)
 
 
 def innovation_nll(Pf: torch.Tensor, err: torch.Tensor, w: torch.Tensor) -> torch.Tensor:

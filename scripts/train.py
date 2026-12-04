@@ -9,6 +9,7 @@ channels in units of the daily increment std, AdamW (lr 4e-4, weight decay 1e-3)
     python scripts/train.py --out runs/gtc_nog --no-gterms            # control: term nodes without input
     python scripts/train.py --out runs/gtc_cover --cores 2            # two cores (possible worlds) and their cover
     python scripts/train.py --out runs/gtc_kalman --cores 2 --kalman  # the cover from the Kalman graph of the noise
+    python scripts/train.py --out runs/gtc_vnet --cores 2 --kalman --vnet 3 --noise 0.05  # the V of the worlds
 
 ``--cores K`` (gtc.model.CoverTendencyCore): the K cores, their feature matrices and graphs, the readout S and the
 graph between the cores C are trained together. The loss is the rollout error of the predicted world plus
@@ -16,6 +17,9 @@ graph between the cores C are trained together. The loss is the rollout error of
 its own. ``--kalman`` (gtc/kalman.py): S and C come from the error covariance of the worlds that a Kalman filter
 carries through the forecast; its noise model is fitted by the likelihood of the worlds' errors (added to the loss,
 no gradient to the cores). The few parameters of the cover move with their own learning rate ``--cover-lr``.
+``--vnet L`` (gtc/vnet.py): the worlds are split into L + 1 levels of resolution, each with its own cover (and its
+own filter, fitted to the worlds' errors at that resolution); ``--noise`` mixes a random low-resolution world into
+what the cores go on from, at the bottom of the V, while training.
 """
 
 import argparse
@@ -54,6 +58,10 @@ def parser():
     p.add_argument("--world-loss", type=float, default=0.5, help="--cores: weight of the cores' own rollout errors")
     p.add_argument("--kalman", action="store_true", help="--cores: readout and coupling from the noise Kalman graph")
     p.add_argument("--cover-lr", type=float, default=1e-2, help="--cores: learning rate of the cover's parameters")
+    p.add_argument("--vnet", type=int, default=0, help="--cores: node reductions of the V of the worlds (0: the grid)")
+    p.add_argument("--noise", type=float, default=0.0,
+                   help="--kalman: variance of the low-resolution noise mixed into the worlds at the bottom of the V, "
+                        "relative to the worlds' error variance there")
     p.add_argument("--ckpt", action="store_true", help="gradient checkpointing per layer (less memory)")
     p.add_argument("--compile", action="store_true", help="torch.compile every processor layer (CPU: about 1.6x faster)")
     p.add_argument("--log-every", type=int, default=50)
@@ -76,7 +84,7 @@ def main(a):
     va = E.normalized_years(a.data, [a.val_year], mean, std)[a.val_year]
     dyn = torch.tensor(E.DYN)
     cfg = GraphCoreConfig(width=a.width, layers=a.layers, emb=a.emb, topk=a.topk, graph=a.graph, kernel=a.kernel,
-                          gterms=not a.no_gterms, cores=a.cores, kalman=a.kalman)
+                          gterms=not a.no_gterms, cores=a.cores, kalman=a.kalman, vnet=a.vnet, noise=a.noise)
     pick = [(y, d) for y in tr for d in rng.choice(len(tr[y]), 16, replace=False)]
     states = torch.stack([tr[y][d, dyn] for y, d in pick])
     core = E.build_core(cfg, a.data, mean, std, inc, scale_states=states)
@@ -124,9 +132,10 @@ def main(a):
         if parts:
             return e, ew
         loss = e + a.world_loss * ew
-        if Pf is not None:  # the noise model learns the size and the correlation of the worlds' errors
+        if Pf is not None:  # the noise model learns the size and the correlation of the worlds' errors, per level
             err = (w - tg[:, :, None]).index_select(-3, scd) / s_dyn[:, :, scd]
-            loss = loss + innovation_nll(Pf[:, scd], err, wl[0, 0, 0])
+            err = core.levels.bands(err).flatten(3, 4)  # (B, K days, cores, levels x 65, H, W)
+            loss = loss + innovation_nll(Pf.unflatten(1, (a.vnet + 1, -1))[:, :, scd].flatten(1, 2), err, wl[0, 0, 0])
         return loss
 
     def validate():

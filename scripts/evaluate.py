@@ -9,7 +9,8 @@ A cover of K cores (train.py --cores K) is scored as its predicted world (``name
 worlds (``name/core<k>``) and as their plain mean (``name/mean``: what the learned readout adds), with ``cover``:
 the area-weighted share of the points of the 65 scored channels where the truth lies inside the range of the K
 worlds, per lead. With the Kalman graph (--kalman) also ``sigma``: the RMSE the filter expects of the predicted
-world per lead and channel; the printed ``sigma/rmse`` is its ratio to the actual RMSE (1 = calibrated noise).
+world per lead and channel (with the V of the worlds: the sum of the levels' variances); the printed ``sigma/rmse``
+is its ratio to the actual RMSE (1 = calibrated noise). The forecasts are scored without the mixed noise.
 """
 
 import argparse
@@ -97,7 +98,7 @@ def main():
             res[name]["cover"] = (inside * w).mean((0, 2, 3, 4)).tolist()
             if core.cfg.kalman:  # the filter's own expectation of the error of the predicted world
                 with torch.no_grad():
-                    v = core.cover(L)[3].cpu().numpy()  # (L, 66), increment units
+                    v = core.cover(L)[3].view(L, -1, len(E.DYN)).sum(1).cpu().numpy()  # (L, 66), increment units
                 sig = np.zeros((L, contract.N_CHANNELS))
                 sig[:, E.DYN] = np.sqrt(v) * inc[E.DYN] * (std[E.DYN] + EPS)
                 res[name]["sigma"] = sig.tolist()

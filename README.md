@@ -60,7 +60,7 @@ core 사이의 연결과 message passing을 Kalman filter로 정합니다 (`gtc/
 P(K × K, 하루 증분 분산 단위)입니다. 모든 core가 같은 분석장에서 출발하므로 P₀ = p₀·11ᵀ입니다.
 
 ```
-예보   P^f = A P^a Aᵀ + Q                A = diag(a_k): core k의 오차 성장, Q = LLᵀ: core들의 model noise (상관 포함)
+예보   P^f = A P^a Aᵀ + Q                A = diag(a_k): core k의 오차 성장, Q = exp(N): core들의 model noise (상관 포함)
 BLUE   s ∝ (P^f + rI)⁻¹1, 합 1            (음수 가중치는 0으로) 예측 세계 y = Σ_k s_k w^k, 기대 오차 분산 v = sᵀP^f s
        r = 0.05 × 세계들의 평균 분산      세계들의 오차가 거의 같을 때(학습 초반) 가중치가 근거 없이 쏠리지 않게 하는 ridge
 분석   x^k = w^k + g_k (y − w^k)          core k가 받는 message = innovation (예측 세계 − 자기 세계), g_k = gain
@@ -72,10 +72,41 @@ BLUE   s ∝ (P^f + rI)⁻¹1, 합 1            (음수 가중치는 0으로) �
 - **noise의 동화는 학습에서 일어납니다.** p₀, A, Q는 세계들의 실제 오차에 대한 Gaussian 우도(`innovation_nll`)로 맞추고,
   가중치 s는 그 공분산을 따릅니다. 예측 오차는 core와 gain g를 학습하고, 우도는 noise 모델만 학습합니다(서로 gradient
   없음).
+- **Q는 core의 순서와 무관하게 둡니다.** Q = exp(N), N은 대칭 행렬입니다. Cholesky 인자(Q = LLᵀ)는 첫 core를 다르게
+  다루어서, 두 세계의 오차가 똑같은 자료에서도 Adam 6 step 만에 가중치가 0.85 / 0.15로 기울었다가 돌아왔습니다(학습
+  초반의 "근거 없는 쏠림"의 원인). 대칭 매개변수에서는 같은 자료에서 0.5 / 0.5가 유지됩니다(테스트).
 - S와 C가 선행일마다 달라지고(논문의 선행별 blend), 예측 세계의 기대 오차 σ = √v가 함께 나옵니다. 채점은
   `sigma/rmse`(1이면 noise가 보정됨)와 두 세계의 단순 평균(`이름/mean`)을 같이 냅니다.
 - 아직 P는 상태와 무관합니다(모든 예보에 같은 일정). 초기 시각 이전 며칠의 innovation으로 Q를 그날의 흐름에 맞추는
   적응형(교재 3.5.2절), 층마다 hidden 수준의 core 간 message, 물리 graph edge로 국소화한 채널 간 gain은 다음 단계입니다.
+
+## 세계들의 V: 해상도 단계별 cover와 저해상 세계의 noise (`--vnet L --noise ν`)
+
+cover를 Graph V-Net(Li 외, IEEE TMI 2023: node 축소 → 단계마다 graph → node 확장 + skip, 단계마다 감독)의 모양으로
+해상도 위에 세웁니다 (`gtc/vnet.py`). node는 가능 세계의 자유도이고, 각 단계의 graph는 core 사이의 graph입니다.
+
+| Graph V-Net | 여기 |
+| --- | --- |
+| node 축소 | 세계를 낮은 해상도로: 구면조화 전파수 T 이하만 남기고 T를 절반씩 줄임. 64×32 격자(2048 node, 약 T21) → T10(121) → T5(36) → T2(9) |
+| node 확장 | 절단된 세계를 다시 격자 위의 매끈한 장으로 |
+| 단계 | 단계 j = (해상도 j의 세계) − (해상도 j+1의 세계), 맨 아래는 저해상 세계 자체. 모두 더하면 원래 세계 |
+| 단계의 graph | 그 단계의 cover: 채널마다 자기 S와 C (Kalman graph면 그 해상도의 오차에 맞춘 자기 필터 = 단계별 감독) |
+| skip | 한 단계에서 다른 core에게 받지 않은 부분은 자기 세부로 남음 |
+| 하단 | 저해상 세계. noise를 여기서 섞음 |
+
+- **noise를 섞는 것과 ridge는 같은 것의 두 얼굴입니다.** 각 세계에 서로 독립인 분산 r의 noise를 더하면 오차 공분산은
+  P + rI가 되고, BLUE의 ridge (P + rI)⁻¹1은 바로 그 noise가 있다고 가정만 한 것입니다. `--noise ν`는 그것을 실제로
+  합니다: 분석 뒤 core가 이어 가는 세계에 분산 r = ν × (그 단계 세계들의 평균 오차 분산)의 noise를 더하고, 필터에는
+  P^a ← P^a + rI로 정확히 들어갑니다. 세계들이 실제로 퍼지고, core는 퍼진 세계에서 이어 가는 법을 배웁니다(학습 때만;
+  예보와 채점은 noise 없이).
+- **섞는 noise는 격자점 noise가 아니라 무작위 저해상 세계입니다.** V 하단(T5)의 모든 구면조화 성분에 같은 분산을 준
+  장이고, 확장을 거쳐 큰 규모의 매끈한 섭동이 됩니다. 격자점마다 독립인 noise는 거의 전부 세부 단계에 떨어져(테스트)
+  물리항의 미분을 흔들 뿐입니다. `--vnet 0 --noise ν`가 그 단순 혼합 대조입니다.
+- **왜 2×2 평균이 아니라 구면조화 절단인가.** 절단은 학습과 채점에 쓰는 면적 가중 제곱평균에서 직교 사영이라, 단계별
+  오차 분산의 합이 세계의 오차 분산과 정확히 같습니다(단계마다 필터 하나가 정확한 장부). 결과가 매끈해서 미분을 쓰는
+  물리항에도 안전합니다. 2×2 평균을 쌍선형으로 확장하면 단계들이 겹치고(분산 합이 66%), 블록에 복사하면 블록 경계에
+  계단이 남습니다.
+- 모든 단계의 S와 C가 같으면 격자 위의 cover와 같은 계산입니다(테스트).
 
 ## 자료와 평가 (기존 core와 같은 계약)
 
@@ -89,7 +120,7 @@ BLUE   s ∝ (P^f + rI)⁻¹1, 합 1            (음수 가중치는 0으로) �
 pip install -r requirements.txt
 python -m pytest                                   # 단위 테스트 (합성 자료)
 python scripts/download_era5.py --out data/era5_5p625   # 2012~2017, 약 2분, 1.2 GB
-bash scripts/run_4y.sh                             # GPU: 단일 core, Kalman cover와 자유 cover(core 2개), 대조 2개, 채점, graph 내보내기
+bash scripts/run_4y.sh                             # GPU: 단일 core, V cover + 저해상 noise, Kalman cover, 자유 cover(core 2개), 대조 2개, 채점, graph 내보내기
 # CPU (작은 설정)
 DEVICE=cpu WIDTH=8 BATCH=2 ITERS=1500 EXTRA="--compile --ckpt" ARMS=gtc bash scripts/run_4y.sh
 ```
@@ -107,10 +138,11 @@ DEVICE=cpu WIDTH=8 BATCH=2 ITERS=1500 EXTRA="--compile --ckpt" ARMS=gtc bash scr
 | --- | --- |
 | `gtc/graph.py` | node 목록, 물리 prior, 학습되는 feature matrix와 adjacency (`CoreGraph`) |
 | `gtc/model.py` | `CoreGraphConv` (PyG), 처리층, `GraphTendencyNet`, solver를 포함한 `GraphTendencyCore`, core K개의 cover `CoverTendencyCore` |
-| `gtc/kalman.py` | noise의 Kalman graph: 세계들의 오차 공분산 일정, BLUE 가중치, gain, 오차 우도 |
+| `gtc/kalman.py` | noise의 Kalman graph: 세계들의 오차 공분산 일정, BLUE 가중치, gain, 섞는 noise의 분산, 오차 우도 |
+| `gtc/vnet.py` | 세계들의 V: 구면조화 절단으로 나눈 해상도 단계, 무작위 저해상 세계(noise) |
 | `gtc/operator.py` | 물리항 G(x) 96개 (정규화, ±5 clamp, 지하 0) |
 | `gtc/physics/`, `gtc/contract.py` | physical_guide_flowmatching `8e97844`의 `pgcfm/physics/{grid,primitive}.py`, `pgcfm/contract.py` 복사본 (수정 없음) |
 | `gtc/data.py` | WeatherBench2 내려받기, 일평균, 통계(평균, 표준편차, 증분, 기후값) |
 | `gtc/experiment.py` | 학습과 채점이 공유하는 준비 |
 | `scripts/` | 내려받기, 학습, 채점, graph 내보내기, 전체 실행 |
-| `tests/` | 메시지 전달(희소 경로 = edge 경로), graph, 물리항 합 = 원시방정식 경향, 지속성 시작, 학습, cover(예측 세계 = S 가중합, C = 단위행렬이면 blend, 균등이면 loop, 모든 부분에 gradient), Kalman graph(BLUE, 우도의 최솟값 = 오차 공분산, 누가 무엇으로 학습되는가) |
+| `tests/` | 메시지 전달(희소 경로 = edge 경로), graph, 물리항 합 = 원시방정식 경향, 지속성 시작, 학습, cover(예측 세계 = S 가중합, C = 단위행렬이면 blend, 균등이면 loop, 모든 부분에 gradient), Kalman graph(BLUE, 우도의 최솟값 = 오차 공분산, 누가 무엇으로 학습되는가, 같은 오차의 세계는 같은 가중치), 세계들의 V(단계의 합 = 세계, 직교, 같은 S와 C면 격자 cover, noise는 하단 단계에만 있고 필터가 그 분산을 셈) |
