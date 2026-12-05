@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+data/
+runs/*/last.pt
+runs/*.log
+.pytest_cache/
+runs/*/stats.npz
+runs/*/*.pt

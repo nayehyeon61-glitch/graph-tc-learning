@@ -1,0 +1,34 @@
+beta (weight of the physics prior) = 2.150; edges kept 1944; share of the weight on prior edges 0.744
+strongest non-self edges (source -> target: weight, prior?)
+     q_h100 -> q100      0.514 P
+      q_h50 -> q50       0.423 P
+        msl -> sp        0.421 P
+     T_h925 -> T_h1000   0.411 P
+   v_adv250 -> v250      0.407 P
+      z1000 -> msl       0.383 P
+   v_adv500 -> v500      0.379 P
+    v_adv50 -> v50       0.362 P
+     q_h500 -> q500      0.357 P
+     T_h200 -> t200      0.353 P
+     q_h700 -> q700      0.337 P
+     q_h850 -> q850      0.328 P
+    u_adv50 -> u50       0.321 P
+     q_h400 -> q400      0.316 P
+   v_adv700 -> v700      0.314 P
+   v_adv200 -> v200      0.303 P
+   v_adv600 -> v600      0.301 P
+   u_adv300 -> u300      0.300 P
+  v_frc1000 -> v1000     0.294 P
+     T_h925 -> t925      0.293 P
+     q_h300 -> q300      0.291 P
+   v_adv300 -> v300      0.288 P
+      z1000 -> u_frc1000 0.288 P
+      t1000 -> t2m       0.279 P
+   v_adv100 -> v100      0.277 P
+input weight of the state nodes from the physical-term nodes, by variable
+  z        0.190
+  q        0.709
+  t        0.630
+  u        0.665
+  v        0.733
+  surface  0.328
