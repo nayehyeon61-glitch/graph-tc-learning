@@ -165,6 +165,26 @@ def test_cover_trains_all_parts_together():
         assert p.grad is not None and p.grad.abs().sum() > 0
 
 
+def test_day_checkpointing_gives_the_same_gradients():
+    """--ckpt-day recomputes every core's day in the backward pass: the same loss and gradients as without it."""
+    torch.manual_seed(0)
+    cover = make_cover(2, kalman=True, vnet=1, noise=0.1)
+    for core in cover.cores:
+        torch.nn.init.normal_(core.net.head.weight, std=0.3)
+    x, doy = smooth_state(2), torch.tensor([5, 6])
+    grads = []
+    for ckpt in (False, True):
+        cover.day_ckpt = ckpt
+        cover.zero_grad()
+        torch.manual_seed(1)  # the same mixed noise
+        y, w, _ = cover.rollout(x, doy, 3, worlds=True)
+        ((y - x[:, None]) ** 2).mean().add(((w - x[:, None, None]) ** 2).mean()).backward()
+        grads.append([p.grad.clone() for p in cover.parameters() if p.grad is not None])
+    assert len(grads[0]) == len(grads[1]) > 0
+    for g0, g1 in zip(*grads):
+        assert torch.allclose(g0, g1, rtol=1e-4, atol=1e-6)
+
+
 def test_kalman_schedule_is_a_blue():
     from gtc.kalman import NoiseKalman
     f = NoiseKalman(3, 5)

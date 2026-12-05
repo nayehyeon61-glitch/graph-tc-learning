@@ -87,15 +87,23 @@ def main():
                     ys = [core.rollout(x0[:, dyn], doy, L, tis)]
                 for o, y in zip(out, ys):
                     o.append(x0[:, None].repeat(1, L, 1, 1, 1).index_copy(2, dyn.to(a.device), y).cpu().numpy())
-        preds = [(np.concatenate(o) * sd + mn).astype(np.float32) for o in out]
+        preds = []  # one world at a time, freeing its batches: 8 worlds of the test year fill half the memory
+        while out:
+            preds.append((np.concatenate(out.pop(0)) * sd + mn).astype(np.float32))
         res[name] = metrics(preds[0])
         if K > 1:
             for k in range(K):
                 res[f"{name}/core{k}"] = metrics(preds[k + 1])
-            res[f"{name}/mean"] = metrics(np.mean(preds[1:], 0))
-            lo, hi = np.minimum.reduce(preds[1:]), np.maximum.reduce(preds[1:])
+            m, lo, hi = preds[1].copy(), preds[1].copy(), preds[1].copy()  # in place, not a stack of K worlds
+            for p in preds[2:]:
+                m += p
+                np.minimum(lo, p, out=lo)
+                np.maximum(hi, p, out=hi)
+            res[f"{name}/mean"] = metrics(m / K)
+            del m
             inside = ((truth >= lo) & (truth <= hi))[:, :, SCORED]
             res[name]["cover"] = (inside * w).mean((0, 2, 3, 4)).tolist()
+            del lo, hi, inside
             if core.cfg.kalman:  # the filter's own expectation of the error of the predicted world
                 with torch.no_grad():
                     v = core.cover(L)[3].view(L, -1, len(E.DYN)).sum(1).cpu().numpy()  # (L, 66), increment units

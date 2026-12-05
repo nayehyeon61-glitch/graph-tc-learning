@@ -146,6 +146,15 @@ class GraphTendencyNet(nn.Module):
         return out.permute(1, 0, 2, 3)
 
 
+def day_step(core, ckpt: bool, x: torch.Tensor, doy: torch.Tensor, tisr_next: Optional[torch.Tensor]) -> torch.Tensor:
+    """One day of a core; with ``ckpt`` (and gradients on) only the state of the day is kept for the backward pass
+    and the day is computed again there: the memory of a rollout no longer grows with the activations of every
+    core and every day, which a cover of many cores needs."""
+    if ckpt and torch.is_grad_enabled():
+        return torch.utils.checkpoint.checkpoint(core.step, x, doy, tisr_next, use_reentrant=False)
+    return core.step(x, doy, tisr_next)
+
+
 class GraphTendencyCore(nn.Module):
     """x_{d+1} = Heun(f, x_d, 1 day); tisr is a forcing taken from the data; G(x) evaluated once per day."""
 
@@ -158,6 +167,7 @@ class GraphTendencyCore(nn.Module):
         self.register_buffer("scale", (inc_dyn * keep).view(1, -1, 1, 1).float())
         self.register_buffer("static", static.float())  # (4, H, W): orography, lsm, sin / cos latitude
         self.register_buffer("gscale", terms.scale.clone().float().view(1, -1, 1, 1))
+        self.day_ckpt = False  # gradient checkpointing per day (train.py --ckpt-day)
 
     def context(self, doy: torch.Tensor, B: int) -> torch.Tensor:
         H, W = self.static.shape[-2:]
@@ -183,7 +193,7 @@ class GraphTendencyCore(nn.Module):
         """(B, steps, 66, H, W); tisr (B, steps, H, W) = the forcing at the end of each day."""
         x, out = x0, []
         for k in range(steps):
-            x = self.step(x, doy0 + k, None if tisr is None else tisr[:, k])
+            x = day_step(self, self.day_ckpt, x, doy0 + k, None if tisr is None else tisr[:, k])
             out.append(x)
         return torch.stack(out, 1)
 
@@ -224,6 +234,7 @@ class CoverTendencyCore(nn.Module):
         assert cfg.kalman or cfg.topology == "complete", "the network between the cores is the Kalman graph's"
         self.cores = nn.ModuleList(GraphTendencyCore(cfg, terms, inc_dyn, static) for _ in range(K))
         self.levels = WorldLevels(static[2, :, 0], static[3, :, 0], cfg.vnet)
+        self.day_ckpt = False  # gradient checkpointing per core and day (train.py --ckpt-day)
         if cfg.kalman:
             spread = torch.zeros(J, contract.N_DYNAMIC)
             spread[-1] = cfg.noise
@@ -254,7 +265,7 @@ class CoverTendencyCore(nn.Module):
         xs, out, ws = [x0] * K, [], []
         for d in range(steps):
             t = None if tisr is None else tisr[:, d]
-            w = torch.stack([core.step(x, doy0 + d, t) for core, x in zip(self.cores, xs)], 1)  # (B, K, 66, H, W)
+            w = torch.stack([day_step(core, self.day_ckpt, x, doy0 + d, t) for core, x in zip(self.cores, xs)], 1)
             wb = self.levels.bands(w)  # (B, K, J, 66, H, W): the levels of the V
             out.append(torch.einsum("jck,bkjchw->bchw", S[d].view(J, n, K), wb))
             x = torch.einsum("jckl,bljchw->bkchw", C[d].view(J, n, K, K), wb)

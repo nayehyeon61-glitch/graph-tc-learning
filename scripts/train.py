@@ -66,6 +66,9 @@ def parser():
                    help="--kalman: variance of the low-resolution noise mixed into the worlds at the bottom of the V, "
                         "relative to the worlds' error variance there")
     p.add_argument("--ckpt", action="store_true", help="gradient checkpointing per layer (less memory)")
+    p.add_argument("--ckpt-day", action="store_true",
+                   help="gradient checkpointing per core and day instead of per layer (far less memory, the same "
+                        "compute; needed for 8 cores on 15 GB)")
     p.add_argument("--compile", action="store_true", help="torch.compile every processor layer (CPU: about 1.6x faster)")
     p.add_argument("--log-every", type=int, default=50)
     p.add_argument("--val-every", type=int, default=250)
@@ -94,8 +97,9 @@ def main(a):
     core = E.build_core(cfg, a.data, mean, std, inc, scale_states=states)
     core.terms.to(dev)
     core.to(dev)
+    core.day_ckpt = a.ckpt_day
     for net in nets(core):
-        net.grad_ckpt = a.ckpt
+        net.grad_ckpt = a.ckpt and not a.ckpt_day
         if a.compile:
             for m in net.layers:
                 m.compile()  # in place: the state dict keeps its keys
