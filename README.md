@@ -161,6 +161,12 @@ core k는 자기가 읽는 세계들만 동화하고(그 세계들에 대한 BLU
 오차 사상 C diag(a)를 세계들의 차이 공간에서 잰 배율이고, 성장률 차이 때문에 공유 오차가 하루에 차이로 새는 몫을
 `leak`로 함께 냅니다(성장률이 같으면 0).
 
+**세계 사이 graph의 그림 (`scripts/plot_cover.py`).** 학습된 cover의 `core.pt`에서 그림 둘을 그립니다.
+`cover_graph.png`는 V의 단계마다 한 줄, 맞추기 전과 선행일별로 한 칸씩이고, node는 가능 세계(넓이 = 예측 세계에서의
+가중치 s), 화살표 l → k는 세계 k가 다음 날 출발하는 상태에서 세계 l이 차지하는 몫(C[k, l])입니다. `cover_noise.png`는
+Kalman graph가 실제로 배우는 것, 곧 필터가 예보에 따라 운반하는 세계들의 오차 상관과 세계별 오차 크기입니다. 위의
+가중치와 화살표는 이 공분산에서 계산됩니다. 숫자는 65채널 평균이고 표는 `cover.csv`입니다.
+
 **core 안의 graph (`scripts/analyze_graph.py`).** 학습된 162 node graph를 방향 있는 가중 network로 보고 잽니다:
 많이 읽히는 node와 정보의 원천과 종착(PageRank 양방향, 7.4절), hub와 authority(7.5절), 상호성(7.10절), 군집
 계수(7.9절), 최단 경로와 지름(8.2절: 메시지 전달 몇 번이면 어느 node 쌍까지 닿는가), 물리 prior만의 graph와 같은
@@ -197,7 +203,7 @@ DEVICE=cpu WIDTH=8 BATCH=2 ITERS=1500 EXTRA="--compile --ckpt" ARMS=gtc bash scr
 
 개별 단계: `scripts/train.py`, `scripts/evaluate.py --stats runs/gtc/stats.npz --cores gtc=runs/gtc/core.pt`,
 `scripts/export_graph.py runs/gtc/core.pt` (edge 목록, 그룹별 가중치, 그림), `scripts/analyze_graph.py runs/gtc/core.pt`
-(complex network 지표).
+(complex network 지표), `scripts/plot_cover.py runs/cover/core.pt --names T T1 N K8 G` (세계 사이 graph의 그림).
 
 ```bash
 # tendency core 세계 (CPU 32분), 종류가 다른 세계의 cover, 따로 굴린 세계의 혼합, 이득의 분해
@@ -234,5 +240,5 @@ python scripts/compare_scores.py --stats runs/tc_conv/stats.npz T=runs/blend/sco
 | `gtc/physics/`, `gtc/contract.py` | physical_guide_flowmatching `8e97844`의 `pgcfm/physics/{grid,primitive}.py`, `pgcfm/contract.py` 복사본 (수정 없음) |
 | `gtc/data.py` | WeatherBench2 내려받기, 일평균, 통계(평균, 표준편차, 증분, 기후값) |
 | `gtc/experiment.py` | 학습과 채점이 공유하는 준비 |
-| `scripts/` | 내려받기, 학습, 채점, graph 내보내기, 세계의 혼합(`blend_worlds.py`), 이득 분해(`compare_scores.py`), 전체 실행 |
+| `scripts/` | 내려받기, 학습, 채점, graph 내보내기, 세계 사이 graph의 그림(`plot_cover.py`), 세계의 혼합(`blend_worlds.py`), 이득 분해(`compare_scores.py`), 전체 실행 |
 | `tests/` | 메시지 전달(희소 경로 = edge 경로), graph, 물리항 합 = 원시방정식 경향, 지속성 시작, 학습, cover(예측 세계 = S 가중합, C = 단위행렬이면 blend, 균등이면 loop, 모든 부분에 gradient), Kalman graph(BLUE, 우도의 최솟값 = 오차 공분산, 누가 무엇으로 학습되는가, 같은 오차의 세계는 같은 가중치), 세계들의 V(단계의 합 = 세계, 직교, 같은 S와 C면 격자 cover, noise는 하단 단계에만 있고 필터가 그 분산을 셈), core network(complete = network 없음, ring에서는 읽는 세계만 동화, 차이 모드의 성장률 = a(1 − gλ), 지름길이 λ₂를 올림), network 지표(작은 graph의 정답), tendency core 세계(지속성 시작, 학습), 종류가 다른 세계의 cover, 점수의 항(합 = MSE, a = r이면 진폭 비용 0, 이득 분해의 합 = 전체), 혼합(단계마다 더 나은 세계를 고름) |

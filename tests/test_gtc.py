@@ -579,3 +579,42 @@ def test_blend_takes_at_every_level_the_world_that_is_better_there():
     assert mse(blend([w1, w2], S, lv)) < 0.5 * min(mse(w1), mse(w2))
     assert torch.allclose(blend([w1], torch.ones(L, 2, C, 1), lv), w1, atol=1e-4)
     assert torch.allclose(blue_weights(torch.zeros(2, 2)), torch.full((2,), 0.5))  # a channel without error
+
+
+def test_plot_cover_draws_the_graph_the_cover_uses(tmp_path, monkeypatch):
+    """scripts/plot_cover.py: before the fit every world reads every world alike; from a checkpoint it draws the S and
+    C the cover runs with (rows of C: what a world goes on from, summing to 1)."""
+    import dataclasses
+    import importlib.util
+    import os
+    import sys
+    spec = importlib.util.spec_from_file_location(
+        "plot_cover", os.path.join(os.path.dirname(__file__), "..", "scripts", "plot_cover.py"))
+    pc = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(pc)
+    torch.manual_seed(0)
+    cover = make_cover(3, kinds="conv,conv:nog,conv", conv_width=8, conv_blocks=1, kalman=True, vnet=1)
+    with torch.no_grad():
+        for prm in cover.filter.parameters():
+            prm.add_(0.5 * torch.randn_like(prm))
+    ck = dict(cfg=dataclasses.asdict(cover.cfg), state=cover.state_dict())
+    (S0, C0, _), (S, C, Pf) = pc.schedules(ck, 4)
+    assert np.allclose(S0, 1 / 3) and np.allclose(C0, 0.5 * np.eye(3) + 0.5 / 3, atol=1e-6)
+    with torch.no_grad():
+        S_run, C_run, Pf_run, _, _ = cover.cover(4)
+    assert np.allclose(S, S_run.numpy(), atol=1e-6) and np.allclose(C, C_run.numpy(), atol=1e-6)
+    assert np.allclose(Pf, Pf_run.numpy(), atol=1e-6) and np.allclose(C.sum(-1), 1, atol=1e-5)
+    m = pc.by_level(C, 2)
+    assert m.shape == (4, 2, 3, 3) and np.allclose(m.sum(-1), 1, atol=1e-5)
+    assert len(pc.level_names(2)) == 2 and len(pc.level_names(1)) == 1
+    try:
+        import matplotlib  # noqa: F401
+    except ImportError:
+        return
+    path = str(tmp_path / "core.pt")
+    torch.save(ck, path)
+    monkeypatch.setattr(sys, "argv", ["plot_cover.py", path, "--names", "A", "B", "C", "--days", "1", "4",
+                                      "--leads", "4"])
+    pc.main()
+    assert os.path.getsize(tmp_path / "cover_graph.png") > 10_000
+    assert os.path.getsize(tmp_path / "cover_noise.png") > 10_000
