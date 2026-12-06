@@ -1,4 +1,5 @@
-"""Train the graph tendency core on ERA5 5.625 deg daily means (4 training years).
+"""Train the graph tendency core on ERA5 5.625 deg daily means (4 training years), or in the + version on the 1.5 deg
+daily means of physical_guide_flowmatching (32 training years, on a GPU: scripts/run_tc_plus.sh).
 
 The recipe of the tendency core it replaces (physical_guide_flowmatching scripts/run_kai_tendency.py --arm core):
 one Heun step a day, rollout curriculum 1 -> 4 days over the iterations, latitude-weighted MSE of the 65 scored
@@ -75,13 +76,21 @@ def parser():
     p.add_argument("--noise", type=float, default=0.0,
                    help="--kalman: variance of the low-resolution noise mixed into the worlds at the bottom of the V, "
                         "relative to the worlds' error variance there")
-    p.add_argument("--ckpt", action="store_true", help="gradient checkpointing per layer (less memory)")
+    p.add_argument("--substeps", type=int, default=1,
+                   help="Heun steps a day (1.5 deg: 4, the distance per solver step of one step a day at 5.625 deg)")
+    p.add_argument("--stats-from", default=None,
+                   help="a stats.npz of the same data and training years (the + version: physical_guide_flowmatching's "
+                        "32-year run), instead of computing them")
+    p.add_argument("--ckpt", action="store_true",
+                   help="gradient checkpointing per layer (less memory); with --ckpt-day both (the graph core at "
+                        "1.5 deg: a day of 4 substeps keeps 40 GB a sample at width 4 without it)")
     p.add_argument("--ckpt-day", action="store_true",
                    help="gradient checkpointing per core and day instead of per layer (far less memory, the same "
                         "compute; needed for 8 cores on 15 GB)")
     p.add_argument("--compile", action="store_true", help="torch.compile every processor layer (CPU: about 1.6x faster)")
     p.add_argument("--log-every", type=int, default=50)
     p.add_argument("--val-every", type=int, default=250)
+    p.add_argument("--val-ics", type=int, default=32, help="initial conditions of the validation year")
     p.add_argument("--device", default="cpu")
     p.add_argument("--threads", type=int, default=4)
     p.add_argument("--seed", type=int, default=0)
@@ -95,15 +104,16 @@ def main(a):
     rng = np.random.default_rng(a.seed)
     os.makedirs(a.out, exist_ok=True)
     dev = torch.device(a.device)
-    mean, std, inc, _ = E.load_stats(a.data, a.out, a.train_years)
+    mean, std, inc, _ = E.load_stats(a.data, a.out, a.train_years, a.stats_from)
     tr = E.normalized_years(a.data, a.train_years, mean, std)
     va = E.normalized_years(a.data, [a.val_year], mean, std)[a.val_year]
     dyn = torch.tensor(E.DYN)
     cfg = GraphCoreConfig(width=a.width, layers=a.layers, emb=a.emb, topk=a.topk, graph=a.graph, kernel=a.kernel,
                           gterms=not a.no_gterms, cores=a.cores, kalman=a.kalman, vnet=a.vnet, noise=a.noise,
                           topology=a.topology, shortcuts=a.shortcuts, net=a.net, kinds=a.kinds,
-                          conv_width=a.conv_width, conv_blocks=a.conv_blocks)
-    pick = [(y, d) for y in tr for d in rng.choice(len(tr[y]), 16, replace=False)]
+                          conv_width=a.conv_width, conv_blocks=a.conv_blocks, substeps=a.substeps)
+    # the states the scale of the physical terms is fitted on: 16 a year, at most 128 (32 years of 1.5 deg)
+    pick = [(y, d) for y in tr for d in rng.choice(len(tr[y]), max(1, min(16, 128 // len(tr))), replace=False)]
     states = torch.stack([tr[y][d, dyn] for y, d in pick])
     core = E.build_core(cfg, a.data, mean, std, inc, scale_states=states)
     core.terms.to(dev)
@@ -121,7 +131,7 @@ def main(a):
     core.to(dev)
     core.day_ckpt = a.ckpt_day
     for net in nets(core):
-        net.grad_ckpt = a.ckpt and not a.ckpt_day
+        net.grad_ckpt = a.ckpt  # with --ckpt-day too: each layer again within the recomputed day
         if a.compile:
             for m in net.layers:
                 m.compile()  # in place: the state dict keeps its keys
@@ -174,7 +184,7 @@ def main(a):
         out = {}
         with torch.no_grad():
             for K in (1, max(a.curriculum)):
-                days = np.arange(0, len(va) - K, max(1, (len(va) - K) // 32))[:32]
+                days = np.arange(0, len(va) - K, max(1, (len(va) - K) // a.val_ics))[:a.val_ics]
                 tot, tw = 0.0, 0.0
                 for i in range(0, len(days), a.batch):
                     x, tg, tis, doy = batch(K, va, days[i:i + a.batch])

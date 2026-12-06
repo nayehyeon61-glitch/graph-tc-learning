@@ -207,6 +207,16 @@ T40 / T20 / T10으로 나눕니다(`--vnet 3`).
 
 설명, 시간, 메모리는 [docs/kalman_plus_1p5_32y.md](docs/kalman_plus_1p5_32y.md)에 있습니다.
 
+## Tendency core 세계 + : 1.5° 32년으로 학습한 우리 세계 (GPU, `scripts/run_tc_plus.sh`)
+
+4년 5.625° 실험의 세계(T, T1, N, K8, G)를 기존 연구의 1.5° 일평균 1980~2011년(32년)으로 GPU에서 다시 학습하고, 같은
+`kalman_plus.py`로 잇습니다(우리 세계끼리, 그리고 기존 연구의 미세조정 KAI · core +와 함께). 1.5°를 위해 바꾼 것:
+기존 연구의 연도 파일을 그대로 연결(`scripts/link_pgcfm_data.py`, symlink), 1 GB가 넘는 연도는 디스크에 두고 읽을 때
+정규화(`ZYear`), 기존 연구 32년 run의 통계 재사용(`--stats-from`), 극 행이 있는 격자의 물리항(극 행 0, scale은 85° 안쪽),
+하루 4 Heun 단계(`--substeps 4`), iteration × 연도 수 / 4(24,000). 5.625°의 결과는 바뀌지 않습니다.
+
+설명, 시간, 메모리는 [docs/tc_plus_1p5_32y.md](docs/tc_plus_1p5_32y.md)에 있습니다.
+
 ## 자료와 평가 (기존 core와 같은 계약)
 
 - ERA5 5.625° (WeatherBench2 64×32, 극 없음), 00/06/12/18 UTC 일평균, 67채널, skt := t2m, tisr 계산값
@@ -248,6 +258,9 @@ python scripts/compare_scores.py --stats runs/tc_conv/stats.npz T=runs/blend/sco
 # Kalman graph + (GPU): 기존 연구의 1.5° 32년 세계가 있는 physical_guide_flowmatching checkout을 가리킵니다
 PGCFM=../physical_guide_flowmatching bash scripts/run_kalman_plus.sh
 SMOKE=1 DEVICE=cpu bash scripts/run_kalman_plus.sh   # 기존 연구의 SMOKE 폴더로 모든 단계가 도는지 (CPU 수 분)
+# tendency core 세계 + (GPU): 우리 세계를 1.5° 32년으로 학습하고 Kalman graph로 잇기
+PGCFM=../physical_guide_flowmatching bash scripts/run_tc_plus.sh
+SMOKE=1 DEVICE=cpu bash scripts/run_tc_plus.sh       # 같은 SMOKE 폴더로 모든 단계가 도는지
 ```
 
 ## 결과
@@ -257,6 +270,8 @@ SMOKE=1 DEVICE=cpu bash scripts/run_kalman_plus.sh   # 기존 연구의 SMOKE �
   cover와 혼합, 정보 항과 진폭 비용으로 나눈 이득
 - [docs/kalman_plus_1p5_32y.md](docs/kalman_plus_1p5_32y.md): Kalman graph + (1.5° 32년 세계, GPU용). 실행 방법과
   CPU 축소 시험
+- [docs/tc_plus_1p5_32y.md](docs/tc_plus_1p5_32y.md): tendency core 세계 + (우리 세계를 1.5° 32년으로 학습, GPU용).
+  1.5°를 위해 바꾼 것, 실행 방법, 시간과 메모리, CPU 축소 시험
 
 ## 파일
 
@@ -272,8 +287,9 @@ SMOKE=1 DEVICE=cpu bash scripts/run_kalman_plus.sh   # 기존 연구의 SMOKE �
 | `gtc/netstats.py` | complex network 지표 (중심성, 경로, 군집, modularity, community) |
 | `gtc/operator.py` | 물리항 G(x) 96개 (정규화, ±5 clamp, 지하 0) |
 | `gtc/physics/`, `gtc/contract.py` | physical_guide_flowmatching `8e97844`의 `pgcfm/physics/{grid,primitive}.py`, `pgcfm/contract.py` 복사본 (수정 없음) |
-| `gtc/data.py` | WeatherBench2 내려받기, 일평균, 통계(평균, 표준편차, 증분, 기후값) |
+| `gtc/data.py` | WeatherBench2 내려받기, 일평균, 통계(평균, 표준편차, 증분, 기후값), 디스크에 둔 연도(`ZYear`, `stats_stream`) |
 | `gtc/experiment.py` | 학습과 채점이 공유하는 준비 |
 | `scripts/` | 내려받기, 학습, 채점, graph 내보내기, 세계 사이 graph의 그림(`plot_cover.py`), 세계의 혼합(`blend_worlds.py`), 이득 분해(`compare_scores.py`), 전체 실행 |
-| `scripts/kalman_plus.py`, `scripts/run_kalman_plus.sh`, `scripts/compare_plus.py` | Kalman graph + : 1.5° 32년 세계의 혼합과 cover(GPU), 기존 연구의 혼합 · loop와의 짝 비교 |
-| `tests/` | 메시지 전달(희소 경로 = edge 경로), graph, 물리항 합 = 원시방정식 경향, 지속성 시작, 학습, cover(예측 세계 = S 가중합, C = 단위행렬이면 blend, 균등이면 loop, 모든 부분에 gradient), Kalman graph(BLUE, 우도의 최솟값 = 오차 공분산, 누가 무엇으로 학습되는가, 같은 오차의 세계는 같은 가중치), 세계들의 V(단계의 합 = 세계, 직교, 같은 S와 C면 격자 cover, noise는 하단 단계에만 있고 필터가 그 분산을 셈), core network(complete = network 없음, ring에서는 읽는 세계만 동화, 차이 모드의 성장률 = a(1 − gλ), 지름길이 λ₂를 올림), network 지표(작은 graph의 정답), tendency core 세계(지속성 시작, 학습), 종류가 다른 세계의 cover, 점수의 항(합 = MSE, a = r이면 진폭 비용 0, 이득 분해의 합 = 전체), 혼합(단계마다 더 나은 세계를 고름), 극이 있는 1.5° 격자의 V 단계(합 = 세계, 직교, 5.625°에서는 이전과 같음) |
+| `scripts/kalman_plus.py`, `scripts/run_kalman_plus.sh`, `scripts/compare_plus.py` | Kalman graph + : 1.5° 32년 세계(기존 연구의 것과 우리 것, `--worlds 이름=core.pt`)의 혼합과 cover(GPU), 기존 연구의 혼합 · loop와의 짝 비교 |
+| `scripts/run_tc_plus.sh`, `scripts/link_pgcfm_data.py` | tendency core 세계 +: 기존 연구의 1.5° 자료 연결, 우리 세계 다섯의 32년 학습, Kalman graph, 비교(GPU) |
+| `tests/` | 메시지 전달(희소 경로 = edge 경로), graph, 물리항 합 = 원시방정식 경향, 지속성 시작, 학습, cover(예측 세계 = S 가중합, C = 단위행렬이면 blend, 균등이면 loop, 모든 부분에 gradient), Kalman graph(BLUE, 우도의 최솟값 = 오차 공분산, 누가 무엇으로 학습되는가, 같은 오차의 세계는 같은 가중치), 세계들의 V(단계의 합 = 세계, 직교, 같은 S와 C면 격자 cover, noise는 하단 단계에만 있고 필터가 그 분산을 셈), core network(complete = network 없음, ring에서는 읽는 세계만 동화, 차이 모드의 성장률 = a(1 − gλ), 지름길이 λ₂를 올림), network 지표(작은 graph의 정답), tendency core 세계(지속성 시작, 학습), 종류가 다른 세계의 cover, 점수의 항(합 = MSE, a = r이면 진폭 비용 0, 이득 분해의 합 = 전체), 혼합(단계마다 더 나은 세계를 고름), 극이 있는 1.5° 격자의 V 단계(합 = 세계, 직교, 5.625°에서는 이전과 같음), 하루 여러 Heun 단계(1이면 이전과 같음, 늘리면 수렴), 극이 있는 격자의 물리항(극 행 0, 안쪽은 극 없는 격자와 같음), 디스크의 연도(통계와 정규화 = 메모리의 것) |

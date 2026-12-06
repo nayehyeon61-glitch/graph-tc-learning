@@ -1,4 +1,5 @@
-"""ERA5 at 5.625 deg (WeatherBench2 64 x 32, no pole rows) as daily means in the KAI channel layout.
+"""ERA5 at 5.625 deg (WeatherBench2 64 x 32, no pole rows) as daily means in the KAI channel layout; the + version
+reads the 1.5 deg daily files of physical_guide_flowmatching instead (scripts/link_pgcfm_data.py).
 
 The download follows physical_guide_flowmatching scripts/wb2_to_kai.py (``--daily-mean``), so the numbers are the
 ones the tendency core was trained and scored on (docs/kai_tendency.md: train 2012-15, val 2016, test 2017):
@@ -93,8 +94,35 @@ def download_constants(ds, path: str) -> None:
 
 
 # ------------------------------------------------------------------------------------------------ loading
+LAZY_BYTES = 2 ** 30  # a year larger than this stays on disk (1.5 deg: 2.9 GB a year; 5.625 deg: 0.2 GB)
+
+
 def load_years(root: str, years: List[int]) -> Dict[int, np.ndarray]:
-    return {y: np.load(os.path.join(root, f"{y}.npy")) for y in years}
+    """year -> (D, 67, H, W) daily means; a fine grid (1.5 deg) stays on disk as a memory map."""
+    out = {}
+    for y in years:
+        x = np.load(os.path.join(root, f"{y}.npy"), mmap_mode="r")
+        out[y] = x if x.nbytes > LAZY_BYTES else np.asarray(x)
+    return out
+
+
+class ZYear:
+    """A year on disk, normalized on access: ``z[i]``, ``z[a:b]``, ``z[i, channels]`` give the torch tensor that
+    ``zscore`` of the whole year would hold there, so 32 years of a fine grid never have to be in memory."""
+
+    def __init__(self, x: np.ndarray, mean, std):
+        self.x = x
+        self.m = mean.astype(np.float32)[:, None, None]
+        self.s = (std + EPS).astype(np.float32)[:, None, None]
+
+    def __len__(self):
+        return len(self.x)
+
+    def __getitem__(self, i):
+        import torch
+        t, rest = (i[0], i[1:]) if isinstance(i, tuple) else (i, ())
+        y = torch.from_numpy(((np.asarray(self.x[t], dtype=np.float32) - self.m) / self.s).astype(np.float32))
+        return y[(slice(None),) * (y.dim() - 3) + tuple(rest)] if rest else y
 
 
 def load_constants(root: str) -> Dict[str, np.ndarray]:
@@ -104,6 +132,8 @@ def load_constants(root: str) -> Dict[str, np.ndarray]:
 def stats(train: Dict[int, np.ndarray]):
     """mean, std (67,); inc (67,) = RMS of the normalized one-day increment; clim (366, 67, H, W) = daily
     climatology of the training years with 31-day smoothing (as physical_guide_flowmatching run_kai_tendency.py)."""
+    if any(isinstance(x, np.memmap) for x in train.values()):
+        return stats_stream(train)
     allx = np.concatenate([train[y] for y in sorted(train)], 0).astype(np.float64)
     mean, std = allx.mean((0, 2, 3)), allx.std((0, 2, 3))
     inc = np.sqrt(np.mean(np.concatenate(
@@ -120,6 +150,41 @@ def stats(train: Dict[int, np.ndarray]):
     pad = np.concatenate([clim[-15:], clim, clim[:15]], 0)
     clim = np.stack([np.tensordot(ker, pad[i:i + 31], 1) for i in range(366)]).astype(np.float32)
     return mean, std, inc, clim
+
+
+def stats_stream(train: Dict[int, np.ndarray], step: int = 16):
+    """``stats`` for years on disk: the same quantities from sums over slabs of days (physical_guide_flowmatching
+    run_kai_tendency.py ``stats_stream``); the increment is the RMS over all one-day differences."""
+    ys = sorted(train)
+    off = np.asarray(train[ys[0]][:step], dtype=np.float64).mean((0, 2, 3))[None, :, None, None]
+    s1 = s2 = 0.0
+    n = 0
+    for y in ys:
+        for i in range(0, len(train[y]), step):
+            x = np.asarray(train[y][i:i + step], dtype=np.float64) - off
+            s1, s2, n = s1 + x.sum((0, 2, 3)), s2 + (x ** 2).sum((0, 2, 3)), n + x.shape[0] * x.shape[2] * x.shape[3]
+    mean = off.reshape(-1) + s1 / n
+    std = np.sqrt(np.maximum(s2 / n - (s1 / n) ** 2, 0.0))
+    sq, m = 0.0, 0
+    for y in ys:
+        for i in range(0, len(train[y]) - 1, step):
+            d = np.diff(zscore(np.asarray(train[y][i:i + step + 1]), mean, std).astype(np.float64), axis=0)
+            sq, m = sq + (d ** 2).mean((2, 3)).sum(0), m + len(d)
+    inc = np.sqrt(sq / m)
+    inc = np.where(inc > 0, inc, 1.0)
+    clim = np.zeros((366,) + train[ys[0]].shape[1:], dtype=np.float32)  # float32: 2.9 GB at 1.5 deg
+    cnt = np.zeros(366)
+    for y in ys:
+        for i in range(0, len(train[y]), step):
+            x = np.asarray(train[y][i:i + step], dtype=np.float32)
+            clim[i:i + len(x)] += x
+        cnt[:len(train[y])] += 1
+    for i in range(366):
+        clim[i] = clim[i] / cnt[i] if cnt[i] else clim[i - 1]
+    out = np.empty_like(clim)
+    for i in range(366):  # the same 31-day circular smoothing as ``stats``
+        out[i] = clim[np.arange(i - 15, i + 16) % 366].mean(0, dtype=np.float64)
+    return mean, std, inc, out
 
 
 def zscore(x, mean, std):

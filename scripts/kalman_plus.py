@@ -68,7 +68,12 @@ def parser():
                    "worlds were trained on")
     p.add_argument("--out", required=True)
     p.add_argument("--worlds", nargs="+", default=WORLDS, help="checkpoint tags in --run (KAI arms without a core, "
-                   "tendency cores core*); clim is always there")
+                   "tendency cores core*), or name=path/to/core.pt for a world of this repository (scripts/train.py "
+                   "on the same data, scripts/run_tc_plus.sh); clim is always there")
+    p.add_argument("--gtc-data", default=None, help="this repository's data folder of those worlds "
+                   "(scripts/link_pgcfm_data.py: the study's daily files and constants.npz)")
+    p.add_argument("--ref", default="kai", help="the study's checkpoint in --run whose options give the data and "
+                   "the training years when no world of the study is used")
     p.add_argument("--blends", nargs="*", default=BLENDS, help="worlds joined by + (clim: the climatological world)")
     p.add_argument("--covers", nargs="*", default=COVERS, help="worlds joined by +, coupled every day")
     p.add_argument("--fit-year", type=int, default=2016)
@@ -108,11 +113,24 @@ class World:
     ``start`` / ``step``: one day at a time from the states the cover gives it; a memory core keeps its memory along
     the states it is given (pgcfm.kai_tend.CoreBase, stateful), as in the study's coupled loops."""
 
-    def __init__(self, name, R, a, stats, lat, dev):
+    def __init__(self, name, R, a, stats, lat, dev, gtc_path=None, gtc_data=None):
         mean, std, inc, clim = stats
         self.name, self.dev, self.L = name, dev, a.leads
-        self.kind = "clim" if name == "clim" else "core" if name.startswith("core") else "kai"
+        self.kind = ("gtc" if gtc_path else "clim" if name == "clim" else "core" if name.startswith("core")
+                     else "kai")
         self.mem = 0
+        if self.kind == "gtc":  # a world of this repository (scripts/train.py), on its own normalization
+            from gtc import experiment as GE
+            s = np.load(os.path.join(os.path.dirname(gtc_path), "stats.npz"))
+            self.core = GE.load(gtc_path, gtc_data, s["mean"], s["std"], s["inc"], device=dev)
+            self.core.requires_grad_(False)
+            self.params = sum(p.numel() for p in self.core.parameters())
+            # the study's z-score -> this core's: x_o = a x_s + b (the identity when trained with --stats-from)
+            sd_s, sd_o = std + R.EPS, s["std"] + R.EPS
+            self.za = torch.as_tensor(sd_s / sd_o, dtype=torch.float32, device=dev).view(-1, 1, 1)
+            self.zb = torch.as_tensor((mean - s["mean"]) / sd_o, dtype=torch.float32, device=dev).view(-1, 1, 1)
+            self.dyn, self.tisr = torch.tensor(R.DYN, device=dev), R.TISR
+            return
         if self.kind == "clim":
             sd, mn = (std + R.EPS)[:, None, None], mean[:, None, None]
             self.clim = torch.from_numpy(((clim - mn) / sd).astype(np.float32))
@@ -148,6 +166,11 @@ class World:
             return torch.stack([self.clim_days(doy, k) for k in range(1, L + 1)], 1)
         if self.kind == "kai":
             return self.m.rollout(x0, doy, L, tis, prev=hist[:, -1])
+        if self.kind == "gtc":
+            d, a, b = self.dyn, self.za, self.zb
+            t = tis * a[self.tisr] + b[self.tisr]
+            y = self.core.rollout((x0 * a + b).index_select(1, d), doy, L, t)
+            return x0[:, None].repeat(1, L, 1, 1, 1).index_copy(2, d, (y - b[d]) / a[d])
         prev = hist[:, -self.mem:].index_select(2, self.dyn) if self.mem else hist[:, -1].index_select(1, self.dyn)
         y = self.rollout(self.core, x0[:, self.dyn], doy, L, tis, prev=prev if (self.mem or self.hist) else None)
         return x0[:, None].repeat(1, L, 1, 1, 1).index_copy(2, self.dyn, y)
@@ -162,6 +185,13 @@ class World:
             return self.clim_days(doy, 1)
         if self.kind == "kai":
             return self.m(x, doy, tis_next, prev=prev)
+        if self.kind == "gtc":
+            d, a, b = self.dyn, self.za, self.zb
+            # a day of 4 substeps through a frozen world of ours keeps only its state and is recomputed in the
+            # backward pass (with the layers' checkpoints inside: the graph core at 1.5 deg, docs/tc_plus_1p5_32y.md)
+            from gtc.model import day_step
+            y = day_step(self.core, True, (x * a + b).index_select(1, d), doy, tis_next * a[self.tisr] + b[self.tisr])
+            return x.index_copy(1, d, (y - b[d]) / a[d])
         return self.base(x, doy, tis_next, prev=prev)
 
 
@@ -203,24 +233,30 @@ def main(argv=None):
     out = os.path.abspath(a.out)
     os.makedirs(out, exist_ok=True)
     pg = os.path.abspath(a.pgcfm)
+    # name=path: a world of this repository (scripts/train.py core.pt); a bare name: a checkpoint of the study.
+    # Paths of this repository are taken before moving to the study's checkout
+    gtc_paths = {w.split("=", 1)[0]: os.path.abspath(w.split("=", 1)[1]) for w in a.worlds if "=" in w}
+    world_names = list(dict.fromkeys(w.split("=", 1)[0] for w in a.worlds))
+    gtc_data = os.path.abspath(a.gtc_data) if a.gtc_data else None
     os.chdir(pg)  # the checkpoints keep the study's paths relative to its checkout
     R = load_pgcfm(pg)
     torch.set_num_threads(a.threads)
     dev = torch.device(a.device)
     names = R.contract.CHANNEL_NAMES
     scored = [c for c in range(R.contract.N_CHANNELS) if c not in (R.OROG, R.TISR)]
-    world_names = list(dict.fromkeys(a.worlds))
+    assert not gtc_paths or gtc_data, "--gtc-data: the data folder of this repository's worlds (constants.npz)"
     members = {m for spec in a.blends + a.covers for m in spec.split("+")}
     missing = members - set(world_names) - {"clim"}
     assert not missing, f"blended or coupled but not in --worlds: {sorted(missing)}"
 
-    # the study's options for its own scripts: data and training years from the first world's checkpoint
-    ck_args = torch.load(os.path.join(a.run, f"{world_names[0]}.pt"), map_location="cpu", weights_only=False)["args"]
+    # the study's options for its own scripts: data and training years from a checkpoint of its run (--ref)
+    ref = next((w for w in world_names if w not in gtc_paths), a.ref)
+    ck_args = torch.load(os.path.join(a.run, f"{ref}.pt"), map_location="cpu", weights_only=False)["args"]
     data = a.data
     paths = (["--data", f"{data}/kai6h", "--cache", f"{data}/kaiday", "--era5", f"{data}/era5_data"] if data else
              ["--data", ck_args["data"], "--cache", ck_args["cache"], "--era5", ck_args["era5"]])
     kai_args = next((torch.load(os.path.join(a.run, f"{w}.pt"), map_location="cpu", weights_only=False)["args"]
-                     for w in world_names if not w.startswith("core")), ck_args)
+                     for w in world_names if not w.startswith("core") and w not in gtc_paths), ck_args)
     ra = R.parser().parse_args(paths + [
         "--out", a.run, "--train-years", *map(str, ck_args["train_years"]), "--val-year", str(a.fit_year),
         "--test-year", str(a.test_year), "--depths", *map(str, kai_args["depths"]), "--dims",
@@ -244,7 +280,7 @@ def main(argv=None):
     worlds = {}
     for n in world_names + ["clim"]:
         t0 = time.time()
-        worlds[n] = World(n, R, ra, stats, lat, dev)
+        worlds[n] = World(n, R, ra, stats, lat, dev, gtc_paths.get(n), gtc_data)
         print(f"  world {n}: {worlds[n].kind}"
               + (f", {worlds[n].params:,} parameters" if getattr(worlds[n], "params", None) else "")
               + (f", memory {worlds[n].mem} days" if worlds[n].mem else "") + f" ({time.time() - t0:.0f} s)",
@@ -344,8 +380,14 @@ def main(argv=None):
     for spec in a.covers:
         ws = [worlds[m] for m in spec.split("+")]
         K = len(ws)
+        def ckpt_nets(wd):
+            if wd.kind == "gtc":
+                from gtc.model import nets
+                return nets(wd.core)
+            return [wd.m] if wd.kind == "kai" else [wd.core] if wd.kind == "core" else []
+
         for wd in ws:  # the gradient passes through the frozen worlds; their activations are recomputed per block
-            for net in ([wd.m] if wd.kind == "kai" else [wd.core] if wd.kind == "core" else []):
+            for net in ckpt_nets(wd):
                 net.grad_ckpt = True
         torch.manual_seed(0)
         filt = NoiseKalman(K, J * C, ridge=a.ridge).to(dev)
@@ -377,7 +419,7 @@ def main(argv=None):
                 log[spec].append(rec)
                 print(json.dumps(rec), flush=True)
         for wd in ws:
-            for net in ([wd.m] if wd.kind == "kai" else [wd.core] if wd.kind == "core" else []):
+            for net in ckpt_nets(wd):
                 net.grad_ckpt = False
         t0 = time.time()
         with torch.no_grad():

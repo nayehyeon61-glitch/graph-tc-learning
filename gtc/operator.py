@@ -31,8 +31,10 @@ class PhysicalTerms:
         self.std = torch.as_tensor(np.asarray(std) + contract.KAI_STD_EPS, dtype=torch.float64).view(-1, 1, 1)
         self.orog = torch.as_tensor(np.asarray(orog), dtype=torch.float64)
         self.grid = pgrid.SphereGrid(list(lat), list(lon))
-        if len(self.grid.lat_rows) != len(lat):
-            raise ValueError("PhysicalTerms expects a grid without pole rows (WB2 5.625 deg)")
+        self.H = len(lat)
+        # a grid with the pole rows (1.5 deg, 121 x 240): the operator is not defined at the poles (1 / cos(lat)),
+        # G is zero there (pgcfm/dyncore.py OperatorFeatures, the tendency core +)
+        self.poles = len(self.grid.lat_rows) != self.H
         self.clamp = clamp
         self.scale = torch.ones(N_TERMS, 1, 1, dtype=torch.float64)
 
@@ -46,11 +48,21 @@ class PhysicalTerms:
         F = pgrid.fields_from_state(full)
         P = pgrid.strong_parts(F, self.grid)
         m = pgrid.above_ground_mask(F["sp"], self.grid)  # (B, 12, H, W)
-        return torch.cat([P[k] for k in PARTS], 1), m.repeat(1, len(PARTS), 1, 1)
+        return self._full(torch.cat([P[k] for k in PARTS], 1)), self._full(m.repeat(1, len(PARTS), 1, 1))
+
+    def _full(self, t: torch.Tensor) -> torch.Tensor:
+        """The rows where the operator is defined -> all rows (zero on the pole rows)."""
+        if not self.poles:
+            return t
+        return t.new_zeros(*t.shape[:-2], self.H, t.shape[-1]).index_copy(-2, self.grid.lat_rows, t)
 
     def fit_scale(self, states: torch.Tensor, chunk: int = 16) -> torch.Tensor:
-        """Area-weighted RMS of every term over the valid points of ``states`` (N, 66, H, W)."""
+        """Area-weighted RMS of every term over the valid points of ``states`` (N, 66, H, W). With the pole rows:
+        equatorward of 85 deg (the rows next to the poles carry the 1 / cos(lat) amplification of the operator,
+        up to 38 x at 88.5 deg; their values are kept, clamped, as in the tendency core +)."""
         w = torch.cos(self.grid.lat).view(1, 1, -1, 1)
+        if self.poles:
+            w = w * (self.grid.lat.abs() <= np.deg2rad(85.0) + 1e-12).view(1, 1, -1, 1)
         sq = torch.zeros(N_TERMS, dtype=torch.float64)
         n = torch.zeros(N_TERMS, dtype=torch.float64)
         with torch.no_grad():

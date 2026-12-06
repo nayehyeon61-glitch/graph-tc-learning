@@ -252,23 +252,26 @@ def test_score_terms_add_up_to_the_squared_error():
 
 
 def test_day_checkpointing_gives_the_same_gradients():
-    """--ckpt-day recomputes every core's day in the backward pass: the same loss and gradients as without it."""
+    """--ckpt-day recomputes every core's day in the backward pass, and --ckpt with it (the graph core at 1.5 deg)
+    every layer within that day again: the same loss and gradients as without either."""
     torch.manual_seed(0)
     cover = make_cover(2, kalman=True, vnet=1, noise=0.1)
     for core in cover.cores:
         torch.nn.init.normal_(core.net.head.weight, std=0.3)
     x, doy = smooth_state(2), torch.tensor([5, 6])
     grads = []
-    for ckpt in (False, True):
+    for ckpt, layer in ((False, False), (True, False), (True, True)):
         cover.day_ckpt = ckpt
+        for core in cover.cores:
+            core.net.grad_ckpt = layer
         cover.zero_grad()
         torch.manual_seed(1)  # the same mixed noise
         y, w, _ = cover.rollout(x, doy, 3, worlds=True)
         ((y - x[:, None]) ** 2).mean().add(((w - x[:, None, None]) ** 2).mean()).backward()
         grads.append([p.grad.clone() for p in cover.parameters() if p.grad is not None])
-    assert len(grads[0]) == len(grads[1]) > 0
-    for g0, g1 in zip(*grads):
-        assert torch.allclose(g0, g1, rtol=1e-4, atol=1e-6)
+    assert len(grads[0]) == len(grads[1]) == len(grads[2]) > 0
+    for g0, g1, g2 in zip(*grads):
+        assert torch.allclose(g0, g1, rtol=1e-4, atol=1e-6) and torch.allclose(g0, g2, rtol=1e-4, atol=1e-6)
 
 
 def test_kalman_schedule_is_a_blue():
@@ -652,3 +655,79 @@ def test_scores_on_torch_are_the_scores_on_numpy():
     w = w / w.mean()
     for x, y in zip(forecast_scores(p, t, c, w), forecast_scores_torch(*(torch.from_numpy(v) for v in (p, t, c, w)))):
         assert np.allclose(x, y, rtol=1e-4, atol=1e-6)
+
+
+def test_substeps_are_heun_steps_of_a_fraction_of_a_day():
+    """The + version's ``substeps``: 1 is the one Heun step a day of every earlier run; n > 1 converges to the
+    day's ODE solution (the error of Heun falls with the square of the step)."""
+    torch.manual_seed(0)
+    core = make_core()
+    for p in core.net.parameters():
+        p.data += 0.02 * torch.randn_like(p)
+    x, doy = smooth_state(), torch.tensor([10, 200])
+    with torch.no_grad():
+        g = core.terms(x, core.gscale.double().view(-1, 1, 1))
+        k1 = core.tendency(x, g, core.context(doy, 2))
+        k2 = core.tendency(x + k1, g, core.context(doy + 1, 2))
+        y = {}
+        for n in (1, 8, 16):
+            core.cfg.substeps = n
+            y[n] = core.step(x, doy, None)
+    assert torch.allclose(y[1], x + 0.5 * (k1 + k2), atol=1e-6)
+    assert float((y[1] - x).abs().max()) > 1e-3  # the tendency is not zero
+    assert float((y[8] - y[16]).abs().max()) < 0.2 * float((y[1] - y[16]).abs().max())
+
+
+def test_physical_terms_on_a_grid_with_the_poles():
+    """A grid with the pole rows (1.5 deg; here 3 deg): the terms are finite, zero on the pole rows, and the scale
+    is fitted equatorward of 85 deg; away from the rows next to the poles the terms are those of the grid without
+    the poles."""
+    lat = np.linspace(-90, 90, 61)
+    lon = np.arange(120) * 3.0
+    T = PhysicalTerms(contract.REFERENCE_MEAN, contract.REFERENCE_STD, np.zeros((61, 120), np.float32), lat, lon)
+    la = torch.tensor(np.deg2rad(lat)).view(1, 1, -1, 1)
+    lo = torch.tensor(np.deg2rad(lon)).view(1, 1, 1, -1)
+    g0 = torch.Generator().manual_seed(0)
+    a = torch.randn(2, 66, 1, 1, generator=g0, dtype=torch.float64) * 0.5
+    x = (a * torch.cos(2 * lo) * torch.cos(la) ** 2 + 0.3 * torch.sin(la)).float()
+    g, m = T.raw(x)
+    assert g.shape == (2, N_TERMS, 61, 120) and torch.isfinite(g).all()
+    assert float(g[:, :, [0, -1]].abs().max()) == 0.0 and float(g[:, :, 1:-1].abs().max()) > 0.0
+    T.fit_scale(x)
+    gn = T(x)
+    assert torch.isfinite(gn).all() and gn.abs().max() <= T.clamp
+    inner = PhysicalTerms(contract.REFERENCE_MEAN, contract.REFERENCE_STD, np.zeros((59, 120), np.float32),
+                          lat[1:-1], lon)
+    assert torch.allclose(g[:, :, 2:-2], inner.raw(x[:, :, 1:-1])[0][:, :, 1:-1], rtol=1e-5, atol=1e-12)
+
+
+def test_years_on_disk_are_the_years_in_memory(tmp_path, monkeypatch):
+    """1.5 deg years stay on disk: the statistics from sums over slabs and the year normalized on access are
+    those of the year in memory."""
+    from gtc import data as D
+    rng = np.random.default_rng(0)
+    for y, n in ((2015, 37), (2016, 40)):
+        x = rng.normal(size=(n, contract.N_CHANNELS, 6, 12)).astype(np.float32)
+        x += np.arange(contract.N_CHANNELS, dtype=np.float32)[None, :, None, None] * 10
+        np.save(tmp_path / f"{y}.npy", np.cumsum(x, 0) * 0.1 + x)
+    mem = D.load_years(str(tmp_path), [2015, 2016])
+    monkeypatch.setattr(D, "LAZY_BYTES", 0)
+    disk = D.load_years(str(tmp_path), [2015, 2016])
+    assert isinstance(disk[2015], np.memmap) and not isinstance(mem[2015], np.memmap)
+    a, b = D.stats(mem), D.stats_stream(disk, step=7)
+    for u, v in zip(a, b):
+        assert np.allclose(u, v, rtol=1e-5, atol=1e-5)
+    mean, std = a[0], a[1]
+    z, zy = D.zscore(mem[2016], mean, std), D.ZYear(disk[2016], mean, std)
+    assert len(zy) == 40
+    assert np.allclose(zy[3].numpy(), z[3], atol=1e-5) and np.allclose(zy[5:9].numpy(), z[5:9], atol=1e-5)
+    assert np.allclose(zy[4, [1, 5]].numpy(), z[4, [1, 5]], atol=1e-5)
+    # the + version's statistics come from the study's stats.npz; a world's cache keeps only the path of the climatology
+    from gtc import experiment as E
+    np.savez(tmp_path / "study.npz", mean=a[0], std=a[1], inc=a[2], clim=a[3])
+    out = str(tmp_path / "run")
+    E.load_stats(str(tmp_path), out, [2016, 2015], str(tmp_path / "study.npz"))
+    assert "clim" not in np.load(tmp_path / "run" / "stats.npz").files
+    again = E.load_stats(str(tmp_path), out, [2015, 2016])  # the cache
+    assert all(np.array_equal(u, v) for u, v in zip(again, a))
+    assert np.array_equal(E.read_stats(out + "/stats.npz")[3], a[3])

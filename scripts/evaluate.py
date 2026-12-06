@@ -50,8 +50,7 @@ def main():
     p.add_argument("--threads", type=int, default=4)
     a = p.parse_args()
     torch.set_num_threads(a.threads)
-    s = np.load(a.stats)
-    mean, std, inc, clim = s["mean"], s["std"], s["inc"], s["clim"]
+    mean, std, inc, clim = E.read_stats(a.stats)
     te = load_years(a.data, [a.test_year])[a.test_year]
     L = a.leads
     ics = np.arange(0, len(te) - L, a.ic_stride)

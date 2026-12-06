@@ -53,8 +53,7 @@ def main():
     a = p.parse_args()
     torch.set_num_threads(a.threads)
     os.makedirs(os.path.join(a.out, "fc"), exist_ok=True)
-    s = np.load(a.stats)
-    mean, std, inc, clim = s["mean"], s["std"], s["inc"], s["clim"]
+    mean, std, inc, clim = E.read_stats(a.stats)
     L, dyn = a.leads, np.array(E.DYN)
     const = load_constants(a.data)
     lat = torch.deg2rad(torch.as_tensor(const["lat"], dtype=torch.float32))

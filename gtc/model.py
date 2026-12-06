@@ -60,6 +60,8 @@ class GraphCoreConfig:
     #                          ``net``. "conv:nog", "graph:nog": that core without the physical terms
     conv_width: int = 48     # conv: hidden channels of the residual CNN
     conv_blocks: int = 4     # conv: residual blocks
+    substeps: int = 1        # Heun steps a day (the + version on 1.5 deg: 4, the same number of grid cells travelled
+    #                          per solver step as one step a day at 5.625 deg, as the tendency core +)
 
 
 def core_kinds(cfg: GraphCoreConfig) -> list:
@@ -248,12 +250,14 @@ class GraphTendencyCore(nn.Module):
         return self.net(x, g, ctx) * self.scale
 
     def step(self, x: torch.Tensor, doy: torch.Tensor, tisr_next: Optional[torch.Tensor]) -> torch.Tensor:
-        ctx = self.context(doy, x.shape[0])
-        g = self.terms(x, self.gscale.double().view(-1, 1, 1)) if self.cfg.gterms else x.new_zeros(
-            x.shape[0], N_TERMS, *x.shape[-2:])
-        k1 = self.tendency(x, g, ctx)
-        k2 = self.tendency(x + k1, g, self.context(doy + 1, x.shape[0]))
-        y = x + 0.5 * (k1 + k2)
+        """One day: ``cfg.substeps`` Heun steps of 1 / substeps day, G(x) evaluated at the start of each."""
+        n, B, y = self.cfg.substeps, x.shape[0], x
+        for i in range(n):
+            g = self.terms(y, self.gscale.double().view(-1, 1, 1)) if self.cfg.gterms else y.new_zeros(
+                B, N_TERMS, *y.shape[-2:])
+            k1 = self.tendency(y, g, self.context(doy + i / n, B)) / n
+            k2 = self.tendency(y + k1, g, self.context(doy + (i + 1) / n, B)) / n
+            y = y + 0.5 * (k1 + k2)
         if tisr_next is not None:
             y = torch.cat([y[:, :TISR_DYN], tisr_next[:, None], y[:, TISR_DYN + 1:]], 1)
         return y
