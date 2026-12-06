@@ -6,3 +6,5 @@ runs/*.log
 .pytest_cache/
 runs/*/stats.npz
 runs/*/*.pt
+runs/*/fc/
+runs/*.txt
