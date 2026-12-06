@@ -618,3 +618,37 @@ def test_plot_cover_draws_the_graph_the_cover_uses(tmp_path, monkeypatch):
     pc.main()
     assert os.path.getsize(tmp_path / "cover_graph.png") > 10_000
     assert os.path.getsize(tmp_path / "cover_noise.png") > 10_000
+
+
+def test_v_levels_on_a_grid_with_the_poles():
+    """1.5 deg, 121 rows with the poles (the + version's grid): the projections need the cells' area, not cos(lat),
+    which is 0 at the poles; the levels still add up and are orthogonal, and a smooth field stays at the bottom."""
+    from gtc.vnet import WorldLevels
+    lat_d = np.linspace(-90, 90, 121)
+    lat = torch.tensor(np.deg2rad(lat_d))
+    lv = WorldLevels(torch.sin(lat), torch.cos(lat), 3)
+    assert lv.T == [40, 20, 10] and bool((lv.area > 0).all())
+    torch.manual_seed(0)
+    x = torch.randn(2, 3, 121, 240)
+    b = lv.bands(x)
+    assert torch.isfinite(b).all() and torch.allclose(b.sum(1), x, atol=1e-4)
+    var = lambda t: (t ** 2 * lv.area).mean((-2, -1))  # noqa: E731
+    assert torch.allclose(var(b).sum(1), var(x), rtol=1e-3)
+    la, lo = torch.tensor(np.deg2rad(lat_d)).view(-1, 1).float(), torch.tensor(np.deg2rad(np.arange(240) * 1.5)).float()
+    smooth = torch.cos(la) ** 3 * torch.cos(3 * lo) * (1 + torch.sin(la))  # total wavenumber 4: the bottom level
+    assert float(var(lv.bands(smooth[None])[:3]).sum()) < 1e-8 * float(var(smooth[None]))
+    # on the 5.625 deg grid (no poles) the cells' area is cos(lat): the V of the earlier runs is unchanged
+    c = torch.cos(torch.tensor(np.deg2rad(LAT))).float()
+    assert torch.allclose(world_levels(2).area[:, 0], c / c.mean(), atol=1e-6)
+
+
+
+def test_scores_on_torch_are_the_scores_on_numpy():
+    from gtc.scores import forecast_scores, forecast_scores_torch
+    rng = np.random.default_rng(0)
+    t, c = (rng.standard_normal((3, 4, 5, H, W)).astype(np.float32) for _ in range(2))
+    p = 0.6 * t + 0.4 * rng.standard_normal(t.shape).astype(np.float32)
+    w = np.cos(np.deg2rad(LAT)).astype(np.float32)[:, None]
+    w = w / w.mean()
+    for x, y in zip(forecast_scores(p, t, c, w), forecast_scores_torch(*(torch.from_numpy(v) for v in (p, t, c, w)))):
+        assert np.allclose(x, y, rtol=1e-4, atol=1e-6)

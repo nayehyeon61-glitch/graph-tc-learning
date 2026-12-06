@@ -30,6 +30,22 @@ def forecast_scores(pred: np.ndarray, truth: np.ndarray, clim: np.ndarray, w: np
     return mse, acc, np.sqrt(vf / (vo + 1e-30)), terms
 
 
+def forecast_scores_torch(pred, truth, clim, w):
+    """``forecast_scores`` for torch tensors (on a GPU), the area sums in float64; returns numpy arrays."""
+    import torch
+    s = lambda x: (x * w).sum((-2, -1), dtype=torch.float64) / (x.shape[-2] * x.shape[-1])  # noqa: E731  area mean
+    pa, ta = pred - clim, truth - clim
+    mse = s((pred - truth) ** 2)
+    paa, taa, pta = s(pa * pa), s(ta * ta), s(pa * ta)
+    acc = pta / torch.sqrt(paa * taa + 1e-30)
+    mf, mo = s(pa), s(ta)
+    vf, vo = (paa - mf ** 2).clamp_min(0), (taa - mo ** 2).clamp_min(0)
+    cov = pta - mf * mo
+    info = vo - torch.where(vf > 1e-30, cov ** 2 / (vf + 1e-30), torch.zeros_like(vf))
+    terms = torch.stack([(mf - mo) ** 2, info, vf + vo - 2 * cov - info], -1)
+    return tuple(x.cpu().numpy() for x in (mse, acc, torch.sqrt(vf / (vo + 1e-30)), terms))
+
+
 def gain_by_term(rmse_a: np.ndarray, terms_a: np.ndarray, rmse_b: np.ndarray, terms_b: np.ndarray, std: np.ndarray):
     """The gain of A over B in the nRMSE (mean over the channels of RMSE / std), in % of B's, per lead, and its
     split into the contributions of the three terms: (L,), (L, 3). rmse (L, C), terms (L, C, 3) = the mean over the

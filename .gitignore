@@ -8,3 +8,4 @@ runs/*/stats.npz
 runs/*/*.pt
 runs/*/fc/
 runs/*.txt
+runs/*smoke*/

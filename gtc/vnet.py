@@ -31,6 +31,16 @@ import torch
 import torch.nn as nn
 
 
+def cell_area(sin_lat: np.ndarray, cos_lat: np.ndarray) -> np.ndarray:
+    """(H,) the area of every latitude row's cells: sin(upper edge) - sin(lower edge), the edges halfway to the next
+    row and at most the pole. On a grid without the poles (5.625 deg: rows at +-87.1875) this is cos(lat) x a
+    constant, the weights of the scores; a grid with the pole rows (1.5 deg, 121 rows) gets a small positive weight
+    there instead of cos(90 deg) = 0, which the projections divide by."""
+    lat = np.arctan2(sin_lat, cos_lat)
+    half = 0.5 * np.median(np.abs(np.diff(lat)))
+    return np.sin(np.minimum(lat + half, np.pi / 2)) - np.sin(np.maximum(lat - half, -np.pi / 2))
+
+
 class WorldLevels(nn.Module):
     """The levels of the V on a latitude-longitude grid with latitudes ``sin_lat``, ``cos_lat`` (H,)."""
 
@@ -38,8 +48,10 @@ class WorldLevels(nn.Module):
         super().__init__()
         mu, c = sin_lat.double().numpy(), cos_lat.double().numpy()
         H = len(mu)
-        wgt = c / c.sum()
-        self.T = [((2 * H - 1) // 3) >> j for j in range(1, levels + 1)]  # 32 latitudes: 10, 5, 2
+        wgt = cell_area(mu, c)
+        wgt = wgt / wgt.sum()
+        # 32 latitudes: 10, 5, 2;  121 latitudes (1.5 deg with the poles): 40, 20, 10
+        self.T = [((2 * H - 1) // 3) >> j for j in range(1, levels + 1)]
         for j, T in enumerate(self.T):
             # zonal wavenumber m: the harmonics of total wavenumber <= T span cos^m(lat) x polynomials of degree
             # <= T - m in sin(lat); P[m] projects a latitude profile on them, orthogonally under the area weights
@@ -48,7 +60,7 @@ class WorldLevels(nn.Module):
                 q = np.linalg.qr(np.sqrt(wgt)[:, None] * c[:, None] ** m * np.polynomial.legendre.legvander(mu, T - m))[0]
                 P[m] = (q / np.sqrt(wgt)[:, None]) @ (q * np.sqrt(wgt)[:, None]).T
             self.register_buffer(f"proj{j}", torch.as_tensor(P, dtype=torch.float32), persistent=False)
-        self.register_buffer("area", torch.as_tensor(c / c.mean(), dtype=torch.float32)[:, None], persistent=False)
+        self.register_buffer("area", torch.as_tensor(wgt / wgt.mean(), dtype=torch.float32)[:, None], persistent=False)
 
     def lowpass(self, x: torch.Tensor, j: int) -> torch.Tensor:
         """The world x (..., H, W) at the resolution of reduction j + 1 (total wavenumber <= T[j]), on the grid."""
