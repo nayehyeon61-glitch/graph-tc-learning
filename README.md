@@ -265,7 +265,8 @@ SMOKE=1 DEVICE=cpu bash scripts/run_tc_plus.sh       # 같은 SMOKE 폴더로 �
 
 ## 결과
 
-- [docs/results_4y_cpu.md](docs/results_4y_cpu.md): graph core 하나, core 2개와 4개의 cover(V, noise, ring과 complete)
+- [docs/results_4y_cpu.md](docs/results_4y_cpu.md): graph core 하나, core 2개와 4개의 cover(V, noise, ring과 complete),
+  core 8개 ring
 - [docs/results_worlds_cpu.md](docs/results_worlds_cpu.md): tendency core 세계와 graph core의 결합. 종류가 다른 세계의
   cover와 혼합, 정보 항과 진폭 비용으로 나눈 이득
 - [docs/kalman_plus_1p5_32y.md](docs/kalman_plus_1p5_32y.md): Kalman graph + (1.5° 32년 세계, GPU용). 실행 방법과
