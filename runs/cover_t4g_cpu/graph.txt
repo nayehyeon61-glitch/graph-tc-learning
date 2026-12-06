@@ -1,0 +1,102 @@
+--- core 0
+a conv core (the tendency core's residual CNN): no core graph to export
+--- core 1
+a conv core (the tendency core's residual CNN): no core graph to export
+--- core 2
+a conv core (the tendency core's residual CNN): no core graph to export
+--- core 3
+a conv core (the tendency core's residual CNN): no core graph to export
+--- core 4
+beta (weight of the physics prior) = 2.150; edges kept 1944; share of the weight on prior edges 0.744
+strongest non-self edges (source -> target: weight, prior?)
+     q_h100 -> q100      0.514 P
+      q_h50 -> q50       0.423 P
+        msl -> sp        0.421 P
+     T_h925 -> T_h1000   0.411 P
+   v_adv250 -> v250      0.407 P
+      z1000 -> msl       0.383 P
+   v_adv500 -> v500      0.379 P
+    v_adv50 -> v50       0.362 P
+     q_h500 -> q500      0.357 P
+     T_h200 -> t200      0.353 P
+     q_h700 -> q700      0.337 P
+     q_h850 -> q850      0.328 P
+    u_adv50 -> u50       0.321 P
+     q_h400 -> q400      0.316 P
+   v_adv700 -> v700      0.314 P
+   v_adv200 -> v200      0.303 P
+   v_adv600 -> v600      0.301 P
+   u_adv300 -> u300      0.300 P
+  v_frc1000 -> v1000     0.294 P
+     T_h925 -> t925      0.293 P
+     q_h300 -> q300      0.291 P
+   v_adv300 -> v300      0.288 P
+      z1000 -> u_frc1000 0.288 P
+      t1000 -> t2m       0.279 P
+   v_adv100 -> v100      0.277 P
+input weight of the state nodes from the physical-term nodes, by variable
+  z        0.190
+  q        0.709
+  t        0.630
+  u        0.665
+  v        0.733
+  surface  0.328
+--- kinds of the cores: conv,conv,conv:nog,conv,graph
+--- cover by variable at days 1 / 5 / 10: readout S (weight of each core's world), own-world share of C, expected error std, sync (factor per day on a difference between the worlds; below 1 they are held together), leak (share of a shared error that unequal growth makes a difference in a day)
+- level 0: total wavenumbers above 10 (detail)
+  z        day  1  S 0.308 0.119 0.541 0.000 0.032   C diag 0.434 0.406 0.661 0.137 0.113   sigma 0.331   sync 0.221   leak 0.027
+  z        day  5  S 0.149 0.217 0.171 0.277 0.187   C diag 0.301 0.472 0.400 0.376 0.256   sigma 0.449   sync 0.219   leak 0.037
+  z        day 10  S 0.144 0.218 0.155 0.288 0.194   C diag 0.298 0.474 0.388 0.386 0.262   sigma 0.451   sync 0.219   leak 0.038
+  q        day  1  S 0.451 0.348 0.063 0.006 0.131   C diag 0.472 0.370 0.154 0.052 0.743   sigma 0.776   sync 0.342   leak 0.040
+  q        day  5  S 0.171 0.214 0.144 0.159 0.312   C diag 0.202 0.241 0.226 0.198 0.808   sigma 0.984   sync 0.281   leak 0.029
+  q        day 10  S 0.166 0.210 0.144 0.162 0.318   C diag 0.197 0.237 0.226 0.201 0.810   sigma 0.988   sync 0.279   leak 0.029
+  t        day  1  S 0.362 0.162 0.367 0.000 0.109   C diag 0.402 0.224 0.454 0.080 0.570   sigma 0.522   sync 0.209   leak 0.047
+  t        day  5  S 0.167 0.213 0.170 0.167 0.282   C diag 0.219 0.271 0.292 0.234 0.656   sigma 0.614   sync 0.180   leak 0.037
+  t        day 10  S 0.166 0.213 0.169 0.168 0.283   C diag 0.218 0.271 0.291 0.235 0.656   sigma 0.614   sync 0.180   leak 0.037
+  u        day  1  S 0.418 0.218 0.325 0.000 0.038   C diag 0.476 0.421 0.646 0.068 0.118   sigma 0.544   sync 0.307   leak 0.013
+  u        day  5  S 0.177 0.208 0.119 0.231 0.265   C diag 0.257 0.411 0.589 0.284 0.332   sigma 0.749   sync 0.380   leak 0.031
+  u        day 10  S 0.168 0.205 0.099 0.248 0.280   C diag 0.249 0.409 0.583 0.300 0.346   sigma 0.757   sync 0.388   leak 0.033
+  v        day  1  S 0.335 0.157 0.460 0.000 0.049   C diag 0.474 0.407 0.776 0.089 0.253   sigma 0.469   sync 0.301   leak 0.042
+  v        day  5  S 0.186 0.209 0.134 0.191 0.281   C diag 0.357 0.437 0.739 0.262 0.441   sigma 0.579   sync 0.428   leak 0.083
+  v        day 10  S 0.185 0.210 0.126 0.195 0.284   C diag 0.357 0.438 0.737 0.266 0.444   sigma 0.580   sync 0.432   leak 0.085
+  surface  day  1  S 0.353 0.308 0.242 0.037 0.060   C diag 0.440 0.444 0.498 0.194 0.134   sigma 0.539   sync 0.224   leak 0.020
+  surface  day  5  S 0.167 0.213 0.188 0.245 0.188   C diag 0.272 0.355 0.492 0.362 0.253   sigma 0.718   sync 0.234   leak 0.029
+  surface  day 10  S 0.153 0.199 0.180 0.263 0.205   C diag 0.259 0.342 0.487 0.374 0.269   sigma 0.734   sync 0.233   leak 0.029
+- level 1: total wavenumbers above 5 up to 10
+  z        day  1  S 0.283 0.169 0.545 0.004 0.000   C diag 0.461 0.773 0.751 0.092 0.025   sigma 0.388   sync 0.560   leak 0.041
+  z        day  5  S 0.127 0.118 0.182 0.291 0.281   C diag 0.343 0.750 0.606 0.354 0.299   sigma 0.627   sync 0.566   leak 0.074
+  z        day 10  S 0.121 0.106 0.127 0.332 0.314   C diag 0.337 0.744 0.583 0.392 0.331   sigma 0.641   sync 0.569   leak 0.083
+  q        day  1  S 0.391 0.515 0.050 0.010 0.034   C diag 0.526 0.661 0.309 0.110 0.109   sigma 0.541   sync 0.168   leak 0.036
+  q        day  5  S 0.168 0.204 0.190 0.214 0.224   C diag 0.334 0.478 0.400 0.292 0.284   sigma 0.655   sync 0.194   leak 0.041
+  q        day 10  S 0.168 0.200 0.192 0.215 0.225   C diag 0.333 0.476 0.401 0.294 0.285   sigma 0.655   sync 0.195   leak 0.041
+  t        day  1  S 0.296 0.402 0.212 0.030 0.060   C diag 0.476 0.628 0.441 0.132 0.110   sigma 0.480   sync 0.215   leak 0.050
+  t        day  5  S 0.168 0.196 0.207 0.210 0.219   C diag 0.363 0.532 0.478 0.292 0.261   sigma 0.588   sync 0.269   leak 0.075
+  t        day 10  S 0.169 0.194 0.206 0.211 0.220   C diag 0.363 0.532 0.478 0.293 0.262   sigma 0.588   sync 0.270   leak 0.075
+  u        day  1  S 0.141 0.256 0.539 0.036 0.029   C diag 0.588 0.797 0.751 0.131 0.051   sigma 0.431   sync 0.474   leak 0.083
+  u        day  5  S 0.149 0.150 0.123 0.175 0.404   C diag 0.592 0.766 0.653 0.255 0.418   sigma 0.601   sync 0.565   leak 0.123
+  u        day 10  S 0.156 0.144 0.103 0.187 0.410   C diag 0.594 0.764 0.649 0.266 0.424   sigma 0.605   sync 0.571   leak 0.126
+  v        day  1  S 0.211 0.287 0.421 0.046 0.035   C diag 0.553 0.641 0.740 0.163 0.060   sigma 0.409   sync 0.346   leak 0.090
+  v        day  5  S 0.174 0.203 0.126 0.215 0.282   C diag 0.523 0.593 0.730 0.310 0.301   sigma 0.528   sync 0.470   leak 0.149
+  v        day 10  S 0.175 0.204 0.118 0.220 0.284   C diag 0.523 0.593 0.729 0.314 0.303   sigma 0.529   sync 0.472   leak 0.151
+  surface  day  1  S 0.151 0.431 0.249 0.085 0.083   C diag 0.544 0.770 0.688 0.165 0.107   sigma 0.440   sync 0.424   leak 0.065
+  surface  day  5  S 0.170 0.116 0.148 0.193 0.373   C diag 0.512 0.682 0.665 0.256 0.390   sigma 0.595   sync 0.492   leak 0.104
+  surface  day 10  S 0.168 0.099 0.135 0.213 0.385   C diag 0.510 0.671 0.661 0.274 0.401   sigma 0.600   sync 0.495   leak 0.107
+- level 2: total wavenumber <= 5, the low-resolution world
+  z        day  1  S 0.082 0.223 0.523 0.162 0.011   C diag 0.475 0.643 0.636 0.276 0.039   sigma 0.420   sync 0.321   leak 0.070
+  z        day  5  S 0.208 0.219 0.296 0.141 0.136   C diag 0.577 0.714 0.515 0.253 0.163   sigma 0.547   sync 0.368   leak 0.087
+  z        day 10  S 0.222 0.216 0.291 0.135 0.135   C diag 0.579 0.714 0.511 0.248 0.162   sigma 0.554   sync 0.371   leak 0.088
+  q        day  1  S 0.175 0.488 0.167 0.114 0.056   C diag 0.318 0.657 0.291 0.304 0.117   sigma 0.439   sync 0.098   leak 0.041
+  q        day  5  S 0.114 0.201 0.232 0.279 0.174   C diag 0.262 0.476 0.349 0.436 0.227   sigma 0.482   sync 0.131   leak 0.060
+  q        day 10  S 0.114 0.201 0.232 0.280 0.174   C diag 0.262 0.476 0.349 0.436 0.227   sigma 0.482   sync 0.131   leak 0.060
+  t        day  1  S 0.233 0.350 0.151 0.166 0.099   C diag 0.492 0.683 0.341 0.318 0.137   sigma 0.420   sync 0.195   leak 0.087
+  t        day  5  S 0.106 0.179 0.276 0.266 0.173   C diag 0.423 0.590 0.426 0.399 0.208   sigma 0.492   sync 0.237   leak 0.109
+  t        day 10  S 0.106 0.178 0.277 0.266 0.172   C diag 0.423 0.590 0.426 0.399 0.208   sigma 0.492   sync 0.237   leak 0.109
+  u        day  1  S 0.165 0.528 0.119 0.117 0.071   C diag 0.399 0.770 0.425 0.221 0.116   sigma 0.346   sync 0.166   leak 0.118
+  u        day  5  S 0.213 0.192 0.292 0.198 0.105   C diag 0.412 0.648 0.543 0.293 0.149   sigma 0.395   sync 0.252   leak 0.157
+  u        day 10  S 0.213 0.192 0.292 0.198 0.105   C diag 0.412 0.648 0.543 0.293 0.148   sigma 0.395   sync 0.252   leak 0.157
+  v        day  1  S 0.209 0.207 0.466 0.100 0.018   C diag 0.469 0.509 0.665 0.252 0.082   sigma 0.246   sync 0.157   leak 0.114
+  v        day  5  S 0.260 0.297 0.257 0.141 0.046   C diag 0.515 0.597 0.581 0.287 0.108   sigma 0.270   sync 0.228   leak 0.176
+  v        day 10  S 0.260 0.296 0.257 0.141 0.046   C diag 0.515 0.597 0.581 0.287 0.108   sigma 0.270   sync 0.228   leak 0.176
+  surface  day  1  S 0.085 0.242 0.397 0.218 0.059   C diag 0.335 0.580 0.554 0.366 0.100   sigma 0.377   sync 0.192   leak 0.068
+  surface  day  5  S 0.227 0.166 0.254 0.275 0.077   C diag 0.437 0.577 0.444 0.422 0.117   sigma 0.430   sync 0.211   leak 0.081
+  surface  day 10  S 0.229 0.164 0.253 0.276 0.077   C diag 0.438 0.577 0.444 0.423 0.117   sigma 0.430   sync 0.211   leak 0.081
