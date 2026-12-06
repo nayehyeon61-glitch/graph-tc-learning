@@ -1,0 +1,2 @@
+--- core 0: a conv core (the tendency core's residual CNN), no core graph
+--- core 1: a conv core (the tendency core's residual CNN), no core graph
