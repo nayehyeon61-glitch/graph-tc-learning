@@ -165,6 +165,77 @@ def test_cover_trains_all_parts_together():
         assert p.grad is not None and p.grad.abs().sum() > 0
 
 
+def test_conv_core_starts_as_persistence_and_learns():
+    """The tendency core's residual CNN as a core: zero head = persistence, and a few steps lower the error."""
+    from gtc.model import ConvTendencyNet
+    torch.manual_seed(0)
+    T = terms()
+    T.fit_scale(smooth_state(4, seed=1))
+    lat = torch.tensor(np.deg2rad(LAT), dtype=torch.float32).view(H, 1).expand(H, W)
+    static = torch.stack([torch.zeros(H, W), torch.zeros(H, W), torch.sin(lat), torch.cos(lat)])
+    core = GraphTendencyCore(GraphCoreConfig(net="conv", conv_width=16, conv_blocks=2), T, torch.full((66,), 0.3), static)
+    assert isinstance(core.net, ConvTendencyNet) and not hasattr(core.net, "graph")
+    x, doy = smooth_state(2), torch.tensor([5, 6])
+    with torch.no_grad():
+        y = core.rollout(x, doy, 2)
+    assert y.shape == (2, 2, 66, H, W) and torch.allclose(y[:, -1], x)
+    target = (x + 0.05 * torch.roll(x, 1, -1))[:, None]
+    opt = torch.optim.Adam(core.parameters(), 3e-3)
+    losses = []
+    for _ in range(15):
+        loss = ((core.rollout(x, doy, 1) - target) ** 2).mean()
+        opt.zero_grad()
+        loss.backward()
+        opt.step()
+        losses.append(float(loss))
+    assert losses[-1] < 0.7 * losses[0]
+
+
+def test_cover_of_two_kinds_of_worlds():
+    """A cover may join a conv core and a graph core (cfg.kinds): two kinds of possible worlds under one Kalman
+    graph; the state dict keeps both and loads back."""
+    from gtc.model import ConvTendencyNet, GraphTendencyNet, core_kinds
+    torch.manual_seed(0)
+    kw = dict(kinds="conv,graph", conv_width=16, conv_blocks=2, kalman=True, vnet=1)
+    cover = make_cover(2, **kw)
+    assert core_kinds(cover.cfg) == ["conv", "graph"]
+    assert isinstance(cover.cores[0].net, ConvTendencyNet) and isinstance(cover.cores[1].net, GraphTendencyNet)
+    for core in cover.cores:
+        torch.nn.init.normal_(core.net.head.weight, std=0.3)
+    x, doy = smooth_state(2), torch.tensor([5, 6])
+    y, w, Pf = cover.rollout(x, doy, 2, worlds=True)
+    assert y.shape == (2, 2, 66, H, W) and w.shape == (2, 2, 2, 66, H, W) and Pf.shape[-2:] == (2, 2)
+    assert not torch.allclose(w[:, :, 0], w[:, :, 1])
+    ((y - x[:, None]) ** 2).mean().backward()
+    assert all(c.net.head.weight.grad.abs().sum() > 0 for c in cover.cores)
+    twin = make_cover(2, **kw)
+    twin.load_state_dict(cover.state_dict())
+    with torch.no_grad():
+        assert torch.allclose(twin.rollout(x, doy, 2, noise=False), cover.rollout(x, doy, 2, noise=False), atol=1e-6)
+
+
+def test_score_terms_add_up_to_the_squared_error():
+    """bias^2 + information + amplitude cost = MSE for every forecast; a forecast with the best amplitude (a = r)
+    pays no amplitude cost, a stronger one pays s_o^2 (a - r)^2."""
+    from gtc.scores import forecast_scores
+    rng = np.random.default_rng(0)
+    w = np.cos(np.deg2rad(LAT))[:, None]
+    w = w / w.mean()
+    clim = rng.normal(size=(1, 1, H, W))
+    ta = rng.normal(size=(3, 4, H, W))
+    noise = rng.normal(size=(3, 4, H, W))
+    mse, acc, act, t = forecast_scores(clim + 0.7 * ta + 0.6 * noise + 0.2, clim + ta, clim, w)
+    assert np.allclose(t.sum(-1), mse) and (t >= -1e-12).all()
+    pa = 0.7 * ta + 0.6 * noise  # scale every forecast's pattern to the amplitude its correlation supports
+    pm, tm = (pa * w).mean((-2, -1), keepdims=True), (ta * w).mean((-2, -1), keepdims=True)
+    r = ((pa - pm) * (ta - tm) * w).mean((-2, -1)) / np.sqrt(((pa - pm) ** 2 * w).mean((-2, -1))
+                                                              * ((ta - tm) ** 2 * w).mean((-2, -1)))
+    scaled = clim + tm + (pa - pm) * (r / act)[..., None, None]
+    mse2, _, act2, t2 = forecast_scores(scaled, clim + ta, clim, w)
+    assert np.allclose(act2, r) and np.allclose(t2[..., 2], 0, atol=1e-10) and np.allclose(t2[..., 1], t[..., 1])
+    assert (mse2 < mse).all()
+
+
 def test_day_checkpointing_gives_the_same_gradients():
     """--ckpt-day recomputes every core's day in the backward pass: the same loss and gradients as without it."""
     torch.manual_seed(0)

@@ -11,6 +11,10 @@ channels. One processor layer is
 Both are pre-norm residual blocks, modulated per node by the node's embedding (FiLM from the feature matrix E),
 so the shared weights act differently on each core. The head reads the state nodes only: their output, times the
 daily increment std of the channel, is the tendency. The head starts at zero (persistence).
+
+A core can also carry the tendency core's own network (``ConvTendencyNet``, kind "conv"): the residual CNN of
+pgcfm/dyncore.py, which mixes all channels and physical terms densely. A cover (``CoverTendencyCore``) may hold
+both kinds (``cfg.kinds``): possible worlds from two kinds of model, whose errors differ.
 """
 
 import math
@@ -51,6 +55,17 @@ class GraphCoreConfig:
     topology: str = "complete"  # kalman: the network between the cores (gtc/corenet.py): complete | ring |
     #                             smallworld | star
     shortcuts: float = 0.0   # topology smallworld: probability of a shortcut between two cores of the ring
+    net: str = "graph"       # the network of a core: graph (GraphTendencyNet) | conv (ConvTendencyNet)
+    kinds: str = ""          # cores > 1: the network of every core, comma separated ("conv,graph"); empty: all ``net``
+    conv_width: int = 48     # conv: hidden channels of the residual CNN
+    conv_blocks: int = 4     # conv: residual blocks
+
+
+def core_kinds(cfg: GraphCoreConfig) -> list:
+    """The network kind of every core of the cover."""
+    kinds = [k.strip() for k in cfg.kinds.split(",")] if cfg.kinds else [cfg.net] * cfg.cores
+    assert len(kinds) == cfg.cores and all(k in ("graph", "conv") for k in kinds), f"kinds {cfg.kinds!r}"
+    return kinds
 
 
 class CoreGraphConv(MessagePassing):
@@ -146,6 +161,54 @@ class GraphTendencyNet(nn.Module):
         return out.permute(1, 0, 2, 3)
 
 
+class ResBlock(nn.Module):
+    """The residual block of the tendency core's trunk (ClimODE's ResidualBlock as pgcfm uses it: GroupNorm in
+    place of BatchNorm, no dropout, so training and inference agree): two 3 x 3 convolutions on the sphere."""
+
+    def __init__(self, c_in: int, c_out: int):
+        super().__init__()
+        self.conv1, self.n1 = nn.Conv2d(c_in, c_out, 3), nn.GroupNorm(1, c_out)
+        self.conv2, self.n2 = nn.Conv2d(c_out, c_out, 3), nn.GroupNorm(1, c_out)
+        self.short = nn.Conv2d(c_in, c_out, 1) if c_in != c_out else nn.Identity()
+        self.act = nn.LeakyReLU(0.3)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        h = self.act(self.n1(self.conv1(sphere_pad(x, 1))))
+        h = self.act(self.n2(self.conv2(sphere_pad(h, 1))))
+        return h + self.short(x)
+
+
+class ConvTendencyNet(nn.Module):
+    """f(x, G(x), context) -> normalized one-day tendency, by the tendency core's residual CNN (pgcfm/dyncore.py
+    DynCore, docs/kai_tendency.md 8.1): the state, the physical terms and the context are the input channels of
+    ``conv_blocks`` residual blocks of ``conv_width`` channels; a zero-initialized 1 x 1 head (persistence).
+
+    Against the graph net: every output reads every input with its own stencil (no graph, no weights shared
+    between the variables), so far more parameters for the same compute, and a stronger one-day step."""
+
+    def __init__(self, cfg: GraphCoreConfig):
+        super().__init__()
+        self.cfg = cfg
+        w = cfg.conv_width
+        self.layers = nn.ModuleList(ResBlock(N_NODES + N_CTX if i == 0 else w, w) for i in range(cfg.conv_blocks))
+        self.head = nn.Conv2d(w, N_STATE, 1)
+        nn.init.zeros_(self.head.weight)
+        nn.init.zeros_(self.head.bias)
+        self.grad_ckpt = False
+
+    def forward(self, x: torch.Tensor, g: torch.Tensor, ctx: torch.Tensor) -> torch.Tensor:
+        """x (B, 66, H, W), g (B, 96, H, W), ctx (B, 6, H, W) -> (B, 66, H, W)."""
+        if not self.cfg.gterms:
+            g = torch.zeros_like(g)
+        h = torch.cat([x, g.to(x.dtype), ctx], 1)
+        for layer in self.layers:
+            if self.grad_ckpt and torch.is_grad_enabled():
+                h = torch.utils.checkpoint.checkpoint(layer, h, use_reentrant=False)
+            else:
+                h = layer(h)
+        return self.head(h)
+
+
 def day_step(core, ckpt: bool, x: torch.Tensor, doy: torch.Tensor, tisr_next: Optional[torch.Tensor]) -> torch.Tensor:
     """One day of a core; with ``ckpt`` (and gradients on) only the state of the day is kept for the backward pass
     and the day is computed again there: the memory of a rollout no longer grows with the activations of every
@@ -158,10 +221,12 @@ def day_step(core, ckpt: bool, x: torch.Tensor, doy: torch.Tensor, tisr_next: Op
 class GraphTendencyCore(nn.Module):
     """x_{d+1} = Heun(f, x_d, 1 day); tisr is a forcing taken from the data; G(x) evaluated once per day."""
 
-    def __init__(self, cfg: GraphCoreConfig, terms: PhysicalTerms, inc_dyn: torch.Tensor, static: torch.Tensor):
+    def __init__(self, cfg: GraphCoreConfig, terms: PhysicalTerms, inc_dyn: torch.Tensor, static: torch.Tensor,
+                 kind: Optional[str] = None):
         super().__init__()
         self.cfg, self.terms = cfg, terms
-        self.net = GraphTendencyNet(cfg)
+        self.kind = kind or cfg.net
+        self.net = ConvTendencyNet(cfg) if self.kind == "conv" else GraphTendencyNet(cfg)
         keep = torch.ones(contract.N_DYNAMIC)
         keep[TISR_DYN] = 0
         self.register_buffer("scale", (inc_dyn * keep).view(1, -1, 1, 1).float())
@@ -232,7 +297,7 @@ class CoverTendencyCore(nn.Module):
         K, J = cfg.cores, cfg.vnet + 1
         assert cfg.kalman or not cfg.noise, "the mixed noise needs the Kalman graph, which says how large it is"
         assert cfg.kalman or cfg.topology == "complete", "the network between the cores is the Kalman graph's"
-        self.cores = nn.ModuleList(GraphTendencyCore(cfg, terms, inc_dyn, static) for _ in range(K))
+        self.cores = nn.ModuleList(GraphTendencyCore(cfg, terms, inc_dyn, static, kind) for kind in core_kinds(cfg))
         self.levels = WorldLevels(static[2, :, 0], static[3, :, 0], cfg.vnet)
         self.day_ckpt = False  # gradient checkpointing per core and day (train.py --ckpt-day)
         if cfg.kalman:

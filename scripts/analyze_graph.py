@@ -118,6 +118,9 @@ def main(path: str):
     cfg, K = ck["cfg"], ck["cfg"].get("cores", 1)
     for k in range(K):
         prefix, tag = ("net.graph.", "") if K == 1 else (f"cores.{k}.net.graph.", f"_core{k}")
+        if not any(q.startswith(prefix) for q in ck["state"]):
+            print(f"--- core {k}: a conv core (the tendency core's residual CNN), no core graph")
+            continue
         g = CoreGraph(cfg["emb"], cfg["topk"], cfg["graph"])
         g.load_state_dict({q[len(prefix):]: v for q, v in ck["state"].items() if q.startswith(prefix)})
         with torch.no_grad():

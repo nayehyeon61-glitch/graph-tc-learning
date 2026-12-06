@@ -11,6 +11,11 @@ the area-weighted share of the points of the 65 scored channels where the truth 
 worlds, per lead. With the Kalman graph (--kalman) also ``sigma``: the RMSE the filter expects of the predicted
 world per lead and channel (with the V of the worlds: the sum of the levels' variances); the printed ``sigma/rmse``
 is its ratio to the actual RMSE (1 = calibrated noise). The forecasts are scored without the mixed noise.
+
+Every arm also gets the tendency core's long-lead criterion (gtc/scores.py): ``activity`` (the amplitude of the
+forecast's anomaly pattern over the truth's) and ``terms``, the squared error split into bias, information (falls
+only when the pattern correlation rises) and amplitude cost (falls when the field fades); printed as the means over
+the scored channels in units of the channel's variance.
 """
 
 import argparse
@@ -25,6 +30,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from gtc import contract  # noqa: E402
 from gtc import experiment as E  # noqa: E402
 from gtc.data import EPS, load_constants, load_years, zscore  # noqa: E402
+from gtc.scores import forecast_scores  # noqa: E402
 
 SCORED = [c for c in range(contract.N_CHANNELS) if c not in (E.OROG, E.TISR)]
 SHOW = ("z500", "t850", "t2m", "u850", "q700")
@@ -59,17 +65,18 @@ def main():
     mn = mean.astype(np.float32)[None, None, :, None, None]
 
     def per_ic(pred, tr, c):
-        """(n, L, 67) squared error and ACC of every initial condition of pred (n, L, 67, H, W)."""
-        mse = ((pred - tr) ** 2 * w).mean((-2, -1))
-        pa, ta = pred - c, tr - c
-        acc = (pa * ta * w).sum((-2, -1)) / np.sqrt((pa ** 2 * w).sum((-2, -1)) * (ta ** 2 * w).sum((-2, -1)) + 1e-30)
-        return mse, acc
+        """(n, L, 67) squared error, ACC and activity, (n, L, 67, 3) the terms of every forecast (gtc/scores.py)."""
+        return forecast_scores(pred, tr, c, w)
 
-    def summary(mse, acc):  # over the initial conditions
+    def summary(mse, acc, act, terms):  # over the initial conditions
         rmse = np.sqrt(mse.mean(0))
+        t = terms.mean(0)[:, SCORED] / (std[SCORED] ** 2)[None, :, None]  # in units of the channel's variance
         return dict(rmse=rmse.tolist(), acc=acc.mean(0).tolist(),
                     nrmse=(rmse[:, SCORED] / std[SCORED]).mean(1).tolist(),
-                    acc_mean=acc.mean(0)[:, SCORED].mean(1).tolist())
+                    acc_mean=acc.mean(0)[:, SCORED].mean(1).tolist(),
+                    activity=act.mean(0).tolist(), activity_mean=act.mean(0)[:, SCORED].mean(1).tolist(),
+                    terms=terms.mean(0).tolist(),  # (L, 67, 3): bias, information, amplitude cost
+                    terms_mean=t.mean(1).tolist())  # (L, 3), mean over the scored channels
 
     def metrics(pred):
         return summary(*per_ic(pred, truth, cl))
@@ -82,7 +89,7 @@ def main():
         K = core.cfg.cores
         # scored batch by batch: the forecasts of K worlds over the test year do not fit in memory for K = 8
         names = [name] + ([f"{name}/core{k}" for k in range(K)] + [f"{name}/mean"] if K > 1 else [])
-        per, cov = {n: ([], []) for n in names}, []
+        per, cov = {n: ([], [], [], []) for n in names}, []
         with torch.no_grad():
             for i in range(0, len(ics), a.batch):
                 j = ics[i:i + a.batch]
@@ -103,11 +110,10 @@ def main():
                     inside = ((tr >= worlds.min(0)) & (tr <= worlds.max(0)))[:, :, SCORED]
                     cov.append((inside * w).mean((2, 3, 4)))  # (n, L)
                 for nm, p in zip(names, preds):
-                    m, ac = per_ic(p, tr, c)
-                    per[nm][0].append(m)
-                    per[nm][1].append(ac)
+                    for lst, v in zip(per[nm], per_ic(p, tr, c)):
+                        lst.append(v)
         for nm in names:
-            res[nm] = summary(np.concatenate(per[nm][0]), np.concatenate(per[nm][1]))
+            res[nm] = summary(*(np.concatenate(v) for v in per[nm]))
         if K > 1:
             res[name]["cover"] = np.concatenate(cov).mean(0).tolist()
             if core.cfg.kalman:  # the filter's own expectation of the error of the predicted world
@@ -126,6 +132,9 @@ def main():
         print(f"{k:14s} nrmse " + "/".join(f"{e['nrmse'][q]:.3f}" for q in ls)
               + "  acc " + "/".join(f"{e['acc_mean'][q]:.3f}" for q in ls) + "  "
               + " ".join(f"{n}:" + "/".join(f"{r[q, names.index(n)]:.3g}" for q in ls) for n in SHOW)
+              + "  activity " + "/".join(f"{e['activity_mean'][q]:.2f}" for q in ls)
+              + "  info " + "/".join(f"{e['terms_mean'][q][1]:.3f}" for q in ls)
+              + "  amp " + "/".join(f"{e['terms_mean'][q][2]:.3f}" for q in ls)
               + ("  cover " + "/".join(f"{e['cover'][q]:.3f}" for q in ls) if "cover" in e else "")
               + ("  sigma/rmse " + "/".join(f"{e['sigma_over_rmse'][q]:.2f}" for q in ls) if "sigma" in e else ""))
     out = a.out or os.path.join(os.path.dirname(a.cores[0].split("=", 1)[1]) if a.cores else ".", "score.json")

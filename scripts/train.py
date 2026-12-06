@@ -54,6 +54,16 @@ def parser():
     p.add_argument("--graph", default="learned", choices=["learned", "prior"])
     p.add_argument("--kernel", type=int, default=5)
     p.add_argument("--no-gterms", action="store_true")
+    p.add_argument("--net", default="graph", choices=["graph", "conv"],
+                   help="the network of a core: the graph net, or conv = the tendency core's residual CNN")
+    p.add_argument("--kinds", default="", help="--cores: the network of every core, comma separated (conv,graph)")
+    p.add_argument("--conv-width", type=int, default=48, help="--net conv: hidden channels")
+    p.add_argument("--conv-blocks", type=int, default=4, help="--net conv: residual blocks")
+    p.add_argument("--init-cores", nargs="+", default=[],
+                   help="--cores: start every core from a trained one, in order: core.pt of a single core, or "
+                        "core.pt:k for core k of a cover")
+    p.add_argument("--freeze-cores", action="store_true",
+                   help="--cores: train the cover only (the cores keep the weights of --init-cores)")
     p.add_argument("--cores", type=int, default=1, help="K > 1: K cores (possible worlds) joined by a learned cover")
     p.add_argument("--world-loss", type=float, default=0.5, help="--cores: weight of the cores' own rollout errors")
     p.add_argument("--kalman", action="store_true", help="--cores: readout and coupling from the noise Kalman graph")
@@ -91,11 +101,23 @@ def main(a):
     dyn = torch.tensor(E.DYN)
     cfg = GraphCoreConfig(width=a.width, layers=a.layers, emb=a.emb, topk=a.topk, graph=a.graph, kernel=a.kernel,
                           gterms=not a.no_gterms, cores=a.cores, kalman=a.kalman, vnet=a.vnet, noise=a.noise,
-                          topology=a.topology, shortcuts=a.shortcuts)
+                          topology=a.topology, shortcuts=a.shortcuts, net=a.net, kinds=a.kinds,
+                          conv_width=a.conv_width, conv_blocks=a.conv_blocks)
     pick = [(y, d) for y in tr for d in rng.choice(len(tr[y]), 16, replace=False)]
     states = torch.stack([tr[y][d, dyn] for y, d in pick])
     core = E.build_core(cfg, a.data, mean, std, inc, scale_states=states)
     core.terms.to(dev)
+    if a.init_cores:  # possible worlds trained on their own, joined here
+        assert a.cores > 1 and len(a.init_cores) == a.cores, "--init-cores: one trained core per core of the cover"
+        for k, spec in enumerate(a.init_cores):
+            path, _, idx = spec.partition(":")
+            st = torch.load(path, map_location="cpu", weights_only=False)["state"]
+            if idx:  # core idx of a cover
+                st = {q[len(f"cores.{idx}."):]: v for q, v in st.items() if q.startswith(f"cores.{idx}.")}
+            assert not any(q.startswith("cores.") for q in st), f"{path} is a cover: give {path}:k"
+            core.cores[k].load_state_dict(st)
+    if a.freeze_cores:
+        core.cores.requires_grad_(False)
     core.to(dev)
     core.day_ckpt = a.ckpt_day
     for net in nets(core):
@@ -105,8 +127,9 @@ def main(a):
                 m.compile()  # in place: the state dict keeps its keys
     n_par = sum(p.numel() for p in core.parameters())
     cover = [p for n, p in core.named_parameters() if not n.startswith(("cores.", "net."))]  # S, C or the filter
-    rest = [p for n, p in core.named_parameters() if n.startswith(("cores.", "net."))]
-    opt = torch.optim.AdamW([dict(params=rest)] + ([dict(params=cover, lr=a.cover_lr, weight_decay=0.0)] if cover else []),
+    rest = [p for n, p in core.named_parameters() if n.startswith(("cores.", "net.")) and p.requires_grad]
+    opt = torch.optim.AdamW(([dict(params=rest)] if rest else [])
+                            + ([dict(params=cover, lr=a.cover_lr, weight_decay=0.0)] if cover else []),
                             lr=a.lr, weight_decay=1e-3)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, a.iters)
     s_dyn = torch.as_tensor(inc[E.DYN], dtype=torch.float32).view(1, 1, -1, 1, 1).to(dev)
@@ -186,7 +209,7 @@ def main(a):
         run += float(loss.detach())
         if it % a.log_every == 0 or it == a.iters:
             rec = dict(it=it, K=K, loss=run / a.log_every, sec=round(time.time() - t0, 1),
-                       beta=[round(float(n.graph.beta.detach()), 3) for n in nets(core)])
+                       beta=[round(float(n.graph.beta.detach()), 3) for n in nets(core) if hasattr(n, "graph")])
             if it % a.val_every == 0 or it == a.iters:
                 rec.update(validate())
             run = 0.0

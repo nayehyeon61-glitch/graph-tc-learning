@@ -50,6 +50,9 @@ def main(path: str):
     for k in range(K):
         print(f"--- core {k}")
         export(ck, f"cores.{k}.net.graph.", f"_core{k}")
+    kinds = ck["cfg"].get("kinds") or ""
+    if kinds:
+        print(f"--- kinds of the cores: {kinds}")
     D, J = 10, ck["cfg"].get("vnet", 0) + 1
     if ck["cfg"].get("kalman"):
         top = ck["cfg"].get("topology", "complete")
@@ -98,6 +101,8 @@ def main(path: str):
 
 def export(ck: dict, prefix: str, tag: str):
     cfg = ck["cfg"]
+    if not any(k.startswith(prefix) for k in ck["state"]):
+        return print("a conv core (the tendency core's residual CNN): no core graph to export")
     g = CoreGraph(cfg["emb"], cfg["topk"], cfg["graph"])
     g.load_state_dict({k[len(prefix):]: v for k, v in ck["state"].items() if k.startswith(prefix)})
     with torch.no_grad():
