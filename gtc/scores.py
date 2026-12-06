@@ -40,3 +40,26 @@ def gain_by_term(rmse_a: np.ndarray, terms_a: np.ndarray, rmse_b: np.ndarray, te
     den = (rmse_b / std).mean(1)
     part = ((terms_b - terms_a) / ((rmse_a + rmse_b) * std)[..., None]).mean(1)
     return 100 * (1 - (rmse_a / std).mean(1) / den), 100 * part / den[:, None]
+
+
+def summarize(mse: np.ndarray, acc: np.ndarray, act: np.ndarray, terms: np.ndarray, std: np.ndarray, scored) -> dict:
+    """The scores of an arm from its per-forecast arrays (N, L, C) and terms (N, L, C, 3): what score.json holds.
+    ``scored``: the channels of the nRMSE; ``terms_mean`` is in units of the channel's variance."""
+    rmse = np.sqrt(mse.mean(0))
+    t = terms.mean(0)[:, scored] / (std[scored] ** 2)[None, :, None]
+    return dict(rmse=rmse.tolist(), acc=acc.mean(0).tolist(),
+                nrmse=(rmse[:, scored] / std[scored]).mean(1).tolist(),
+                acc_mean=acc.mean(0)[:, scored].mean(1).tolist(),
+                activity=act.mean(0).tolist(), activity_mean=act.mean(0)[:, scored].mean(1).tolist(),
+                terms=terms.mean(0).tolist(),  # (L, C, 3): bias, information, amplitude cost
+                terms_mean=t.mean(1).tolist())  # (L, 3), mean over the scored channels
+
+
+def score_line(name: str, e: dict, channels: list, leads, show=("z500", "t850", "t2m", "u850", "q700")) -> str:
+    """One printed line of an arm of score.json at the lead indices ``leads``."""
+    r = np.array(e["rmse"])
+    f = lambda v, n=3: "/".join(f"{v[q]:.{n}f}" for q in leads)  # noqa: E731
+    return (f"{name:14s} nrmse {f(e['nrmse'])}  acc {f(e['acc_mean'])}  "
+            + " ".join(f"{n}:" + "/".join(f"{r[q, channels.index(n)]:.3g}" for q in leads) for n in show)
+            + f"  activity {f(e['activity_mean'], 2)}  info {f([t[1] for t in e['terms_mean']])}"
+            + f"  amp {f([t[2] for t in e['terms_mean']])}")

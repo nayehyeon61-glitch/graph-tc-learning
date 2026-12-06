@@ -545,3 +545,28 @@ def test_network_measures_on_small_graphs():
     assert len(set(lab[:4])) == 1 and len(set(lab[4:])) == 1 and lab[0] != lab[4]
     assert ns.modularity(two, lab) > 0.4 and ns.assortativity(two, lab) > 0.8
     assert abs(ns.modularity(two, [0] * 8)) < 1e-9 and ns.modularity(two, [0, 1] * 4) < 0
+
+
+def test_blend_takes_at_every_level_the_world_that_is_better_there():
+    """Worlds that ran on their own, blended by the Kalman graph's BLUE per V level (gtc/blend.py): a world with a
+    small error in the detail and one with a small error at low resolution give a predicted world better than
+    both; the weights sum to 1; one world alone is returned as it is."""
+    from gtc.blend import blend, blue_weights, error_covariance
+    lv = world_levels(1)
+    w = torch.cos(torch.deg2rad(torch.tensor(LAT, dtype=torch.float32)))[:, None]
+    w = w / w.mean()
+    g = torch.Generator().manual_seed(0)
+    N, L, C = 12, 2, 3
+    truth = torch.randn(N, L, C, H, W, generator=g)
+    b1, b2 = (lv.bands(torch.randn(N, L, C, H, W, generator=g)) for _ in range(2))  # (N, L, 2, C, H, W)
+    w1 = truth + 0.2 * b1[:, :, 0] + 1.0 * b1[:, :, 1]
+    w2 = truth + 1.0 * b2[:, :, 0] + 0.2 * b2[:, :, 1]
+    P = error_covariance([w1.numpy(), w2.numpy()], truth.numpy(), lv, w, chunk=5)
+    assert P.shape == (L, 2, C, 2, 2)
+    S = blue_weights(P.float())
+    assert torch.allclose(S.sum(-1), torch.ones(L, 2, C), atol=1e-5)
+    assert (S[:, 0, :, 0] > 0.8).all() and (S[:, 1, :, 1] > 0.8).all()
+    mse = lambda a: float(((a - truth) ** 2 * w).mean())  # noqa: E731
+    assert mse(blend([w1, w2], S, lv)) < 0.5 * min(mse(w1), mse(w2))
+    assert torch.allclose(blend([w1], torch.ones(L, 2, C, 1), lv), w1, atol=1e-4)
+    assert torch.allclose(blue_weights(torch.zeros(2, 2)), torch.full((2,), 0.5))  # a channel without error
