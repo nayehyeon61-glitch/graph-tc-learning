@@ -28,3 +28,15 @@ def forecast_scores(pred: np.ndarray, truth: np.ndarray, clim: np.ndarray, w: np
     info = vo - np.where(vf > 1e-30, cov ** 2 / (vf + 1e-30), 0.0)  # s_o^2 (1 - r^2)
     terms = np.stack([(mf - mo) ** 2, info, vf + vo - 2 * cov - info], -1)
     return mse, acc, np.sqrt(vf / (vo + 1e-30)), terms
+
+
+def gain_by_term(rmse_a: np.ndarray, terms_a: np.ndarray, rmse_b: np.ndarray, terms_b: np.ndarray, std: np.ndarray):
+    """The gain of A over B in the nRMSE (mean over the channels of RMSE / std), in % of B's, per lead, and its
+    split into the contributions of the three terms: (L,), (L, 3). rmse (L, C), terms (L, C, 3) = the mean over the
+    forecasts of ``forecast_scores``'s terms, std (C,). + = A better.
+
+    RMSE_A - RMSE_B = (MSE_A - MSE_B) / (RMSE_A + RMSE_B) per channel and the MSE is the sum of the terms, so the
+    contributions add up exactly to the gain (physical_guide_flowmatching scripts/eval_kai_breakdown.py)."""
+    den = (rmse_b / std).mean(1)
+    part = ((terms_b - terms_a) / ((rmse_a + rmse_b) * std)[..., None]).mean(1)
+    return 100 * (1 - (rmse_a / std).mean(1) / den), 100 * part / den[:, None]

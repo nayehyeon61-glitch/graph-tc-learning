@@ -234,6 +234,12 @@ def test_score_terms_add_up_to_the_squared_error():
     mse2, _, act2, t2 = forecast_scores(scaled, clim + ta, clim, w)
     assert np.allclose(act2, r) and np.allclose(t2[..., 2], 0, atol=1e-10) and np.allclose(t2[..., 1], t[..., 1])
     assert (mse2 < mse).all()
+    # the nRMSE gain of the scaled forecast over the first one is all amplitude, and the terms add up to it
+    from gtc.scores import gain_by_term
+    std = np.array([1.0, 2.0, 0.5, 3.0])
+    rm = lambda m: np.sqrt(m.mean(0))[None]  # noqa: E731  one lead, four "channels"
+    tot, part = gain_by_term(rm(mse2), t2.mean(0)[None], rm(mse), t.mean(0)[None], std)
+    assert np.allclose(part.sum(-1), tot) and np.allclose(part[:, 1], 0, atol=1e-9) and (part[:, 2] > 0).all()
 
 
 def test_day_checkpointing_gives_the_same_gradients():
