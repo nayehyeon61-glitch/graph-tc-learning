@@ -81,6 +81,11 @@ double core(따로 학습한 core 둘을 채널별 가중치로 섞고 되먹임
 
 ## Noise의 Kalman graph (`--cores K --kalman`)
 
+하루의 구조(예보 → 조합 → 보정)와 학습(어디서 기울기를 받는가)의 그림입니다(`docs/figures/draw_kalman.py`로 다시
+그림).
+
+![Kalman graph](docs/figures/kalman_graph.png)
+
 core 사이의 연결과 message passing을 Kalman filter로 정합니다 (`gtc/kalman.py`, 표기는 Asch, Bocquet, Nodet,
 *Data Assimilation* 3.2.5절 BLUE, 3.4절 Kalman filter). 필터의 상태는 채널마다 K개 세계의 오차 벡터이고 공분산은
 P(K × K, 하루 증분 분산 단위)입니다. 모든 core가 같은 분석장에서 출발하므로 P₀ = p₀·11ᵀ입니다.

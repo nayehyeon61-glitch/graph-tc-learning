@@ -6,44 +6,17 @@ Every box and arrow has its coordinates here; the page is 2000 x 1362 CSS px, re
 """
 
 import os
-import subprocess
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from figkit import COL, Fig  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 W, H = 2000, 1362
-COL = {  # fill, stroke, text
-    "purple": ("#f4edf9", "#8a5cb8", "#6b4499"),
-    "blue": ("#ebf3fc", "#3d70b2", "#2a5c9c"),
-    "orange": ("#fff4e5", "#c57b27", "#a35d0c"),
-    "teal": ("#e9f6f4", "#23867f", "#17716b"),
-    "ink": ("#ffffff", "#1d2b3a", "#1d2b3a"),
-    "gray": ("#ffffff", "#7d8794", "#5b6675"),
-}
 WORLDS = [("T", "#257de0", "conv · seed 0"), ("T1", "#f47230", "conv · seed 1"), ("N", "#00b894", "conv · 물리항 없음"),
           ("K8", "#f2a600", "conv · rollout 8일"), ("G", "#ee7fac", "graph · 162 node")]
-html, svg = [], []
-
-
-def box(x, y, w, h, kind, lines, left=False, extra=""):
-    fill, stroke, text = COL[kind]
-    inner = "".join(f'<div class="{c}">{t}</div>' for c, t in lines)
-    cls = "box left" if left else "box"
-    html.append(f'<div class="{cls}" style="left:{x}px;top:{y}px;width:{w}px;height:{h}px;background:{fill};'
-                f'border-color:{stroke};color:{text};{extra}">{inner}</div>')
-
-
-def text(x, y, t, color="#5b6675", size=12, anchor="start", weight=400, extra=""):
-    tx = {"start": "0", "middle": "-50%", "end": "-100%"}[anchor]
-    html.append(f'<div class="lab" style="left:{x}px;top:{y}px;color:{color};font-size:{size}px;font-weight:{weight};'
-                f'transform:translateX({tx});{extra}">{t}</div>')
-
-
-def arrow(pts, kind="blue", style="solid", head=True, width=1.8):
-    stroke = COL[kind][1]
-    dash = {"solid": "", "dashed": 'stroke-dasharray="8 5"', "dotted": 'stroke-dasharray="2.2 4.2"'}[style]
-    d = "M" + " L".join(f"{x},{y}" for x, y in pts)
-    mk = f'marker-end="url(#h-{kind})"' if head else ""
-    svg.append(f'<path d="{d}" fill="none" stroke="{stroke}" stroke-width="{width}" {dash} {mk} '
-               f'stroke-linejoin="round"/>')
+F = Fig(W, H, "학습 파이프라인")
+box, text, arrow, html, svg = F.box, F.text, F.arrow, F.html, F.under
 
 
 # ---------------------------------------------------------------- header
@@ -209,46 +182,4 @@ text(42, 1290, "<b>두 가지 학습을 구분합니다.</b>&nbsp;&nbsp;&nbsp; c
 text(42, 1318, "graph core의 cover(ring 등)는 ①과 ②를 한 번에 했습니다(--cores K, core 고정 없음). 어느 경우든 세계 사이 "
      "edge의 가중치 s와 C는 학습된 오차 공분산에서 계산됩니다.", "#5b6675", 12.5)
 
-# ---------------------------------------------------------------- page
-markers = "".join(
-    f'<marker id="h-{k}" viewBox="0 0 10 10" refX="9.5" refY="5" markerWidth="10" markerHeight="10" '
-    f'markerUnits="userSpaceOnUse" orient="auto"><path d="M0,0.8 L10,5 L0,9.2 z" fill="{v[1]}"/></marker>'
-    for k, v in COL.items())
-page = f"""<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>학습 파이프라인</title><style>
-body {{ margin: 0; background: #f7f9fc; }}
-#c {{ position: relative; width: {W}px; height: {H}px; background: #f7f9fc; overflow: hidden;
-      font-family: "Inter", "WenQuanYi Zen Hei", sans-serif; }}
-svg {{ position: absolute; left: 0; top: 0; z-index: 0; }}
-.box {{ position: absolute; z-index: 1; box-sizing: border-box; border: 1.6px solid; border-radius: 8px;
-        display: flex; flex-direction: column; justify-content: center; align-items: center; text-align: center;
-        padding: 6px 8px; line-height: 1.38; }}
-.box.left {{ align-items: flex-start; justify-content: flex-start; text-align: left; padding: 16px 22px; line-height: 1.6; }}
-.lab {{ position: absolute; z-index: 2; white-space: nowrap; line-height: 1.3; }}
-.t {{ font-size: 14.5px; font-weight: 600; }}
-.t2 {{ font-size: 16.5px; font-weight: 600; margin-bottom: 8px; }}
-.b {{ font-size: 12.5px; }}
-.s {{ font-size: 11.5px; opacity: 0.8; }}
-.tag {{ font-size: 11px; opacity: 0.75; letter-spacing: 0.02em; }}
-.chip {{ position: absolute; z-index: 2; width: 164px; height: 40px; box-sizing: border-box; border-radius: 20px;
-         background: #fff; border: 1px solid #e4dcec; display: flex; align-items: center; padding: 0 12px;
-         font-size: 12.5px; color: #1d2b3a; white-space: nowrap; }}
-.dot {{ width: 11px; height: 11px; border-radius: 50%; margin-right: 8px; flex: none; }}
-.cd {{ color: #5b6675; font-size: 11.5px; }}
-sub, sup {{ font-size: 72%; line-height: 0; }}
-</style></head><body><div id="c">
-<svg width="{W}" height="{H}" viewBox="0 0 {W} {H}"><defs>{markers}</defs>{''.join(svg)}</svg>
-{''.join(html)}
-</div></body></html>"""
-with open(os.path.join(HERE, "pipeline.html"), "w") as f:
-    f.write(page)
-js = f"""const {{ chromium }} = require('playwright');
-(async () => {{
-  const b = await chromium.launch();
-  const p = await b.newPage({{ viewport: {{ width: {W}, height: {H} }}, deviceScaleFactor: 2 }});
-  await p.goto('file://{os.path.join(HERE, "pipeline.html")}');
-  await p.waitForTimeout(300);
-  await p.locator('#c').screenshot({{ path: '{os.path.join(HERE, "pipeline.png")}' }});
-  await b.close();
-}})();"""
-subprocess.run(["node", "-e", js], check=True)
-print("wrote", os.path.join(HERE, "pipeline.png"))
+F.render(os.path.join(HERE, "pipeline.html"), os.path.join(HERE, "pipeline.png"))
