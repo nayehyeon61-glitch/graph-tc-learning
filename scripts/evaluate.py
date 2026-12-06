@@ -58,14 +58,21 @@ def main():
     sd = (std + EPS).astype(np.float32)[None, None, :, None, None]
     mn = mean.astype(np.float32)[None, None, :, None, None]
 
-    def metrics(pred):
-        mse = ((pred - truth) ** 2 * w).mean((-2, -1))  # (N, L, 67)
-        pa, ta = pred - cl, truth - cl
+    def per_ic(pred, tr, c):
+        """(n, L, 67) squared error and ACC of every initial condition of pred (n, L, 67, H, W)."""
+        mse = ((pred - tr) ** 2 * w).mean((-2, -1))
+        pa, ta = pred - c, tr - c
         acc = (pa * ta * w).sum((-2, -1)) / np.sqrt((pa ** 2 * w).sum((-2, -1)) * (ta ** 2 * w).sum((-2, -1)) + 1e-30)
+        return mse, acc
+
+    def summary(mse, acc):  # over the initial conditions
         rmse = np.sqrt(mse.mean(0))
         return dict(rmse=rmse.tolist(), acc=acc.mean(0).tolist(),
                     nrmse=(rmse[:, SCORED] / std[SCORED]).mean(1).tolist(),
                     acc_mean=acc.mean(0)[:, SCORED].mean(1).tolist())
+
+    def metrics(pred):
+        return summary(*per_ic(pred, truth, cl))
 
     res = {"persistence": metrics(np.repeat(te[ics][:, None], L, 1)), "climatology": metrics(cl)}
     dyn = torch.tensor(E.DYN)
@@ -73,7 +80,9 @@ def main():
         name, path = spec.split("=", 1)
         core = E.load(path, a.data, mean, std, inc, a.device)
         K = core.cfg.cores
-        out = [[] for _ in range(K + 1 if K > 1 else 1)]  # the predicted world, then the K possible worlds
+        # scored batch by batch: the forecasts of K worlds over the test year do not fit in memory for K = 8
+        names = [name] + ([f"{name}/core{k}" for k in range(K)] + [f"{name}/mean"] if K > 1 else [])
+        per, cov = {n: ([], []) for n in names}, []
         with torch.no_grad():
             for i in range(0, len(ics), a.batch):
                 j = ics[i:i + a.batch]
@@ -85,25 +94,22 @@ def main():
                     ys = [y] + list(ws.unbind(2))
                 else:
                     ys = [core.rollout(x0[:, dyn], doy, L, tis)]
-                for o, y in zip(out, ys):
-                    o.append(x0[:, None].repeat(1, L, 1, 1, 1).index_copy(2, dyn.to(a.device), y).cpu().numpy())
-        preds = []  # one world at a time, freeing its batches: 8 worlds of the test year fill half the memory
-        while out:
-            preds.append((np.concatenate(out.pop(0)) * sd + mn).astype(np.float32))
-        res[name] = metrics(preds[0])
+                preds = [(x0[:, None].repeat(1, L, 1, 1, 1).index_copy(2, dyn.to(a.device), y).cpu().numpy() * sd
+                          + mn).astype(np.float32) for y in ys]
+                tr, c = truth[i:i + a.batch], cl[i:i + a.batch]
+                if K > 1:
+                    worlds = np.stack(preds[1:])  # (K, n, L, 67, H, W)
+                    preds.append(worlds.mean(0))
+                    inside = ((tr >= worlds.min(0)) & (tr <= worlds.max(0)))[:, :, SCORED]
+                    cov.append((inside * w).mean((2, 3, 4)))  # (n, L)
+                for nm, p in zip(names, preds):
+                    m, ac = per_ic(p, tr, c)
+                    per[nm][0].append(m)
+                    per[nm][1].append(ac)
+        for nm in names:
+            res[nm] = summary(np.concatenate(per[nm][0]), np.concatenate(per[nm][1]))
         if K > 1:
-            for k in range(K):
-                res[f"{name}/core{k}"] = metrics(preds[k + 1])
-            m, lo, hi = preds[1].copy(), preds[1].copy(), preds[1].copy()  # in place, not a stack of K worlds
-            for p in preds[2:]:
-                m += p
-                np.minimum(lo, p, out=lo)
-                np.maximum(hi, p, out=hi)
-            res[f"{name}/mean"] = metrics(m / K)
-            del m
-            inside = ((truth >= lo) & (truth <= hi))[:, :, SCORED]
-            res[name]["cover"] = (inside * w).mean((0, 2, 3, 4)).tolist()
-            del lo, hi, inside
+            res[name]["cover"] = np.concatenate(cov).mean(0).tolist()
             if core.cfg.kalman:  # the filter's own expectation of the error of the predicted world
                 with torch.no_grad():
                     v = core.cover(L)[3].view(L, -1, len(E.DYN)).sum(1).cpu().numpy()  # (L, 66), increment units
