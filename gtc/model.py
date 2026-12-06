@@ -18,7 +18,7 @@ both kinds (``cfg.kinds``): possible worlds from two kinds of model, whose error
 """
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Optional
 
 import torch
@@ -56,7 +56,8 @@ class GraphCoreConfig:
     #                             smallworld | star
     shortcuts: float = 0.0   # topology smallworld: probability of a shortcut between two cores of the ring
     net: str = "graph"       # the network of a core: graph (GraphTendencyNet) | conv (ConvTendencyNet)
-    kinds: str = ""          # cores > 1: the network of every core, comma separated ("conv,graph"); empty: all ``net``
+    kinds: str = ""          # cores > 1: the network of every core, comma separated ("conv,graph"); empty: all
+    #                          ``net``. "conv:nog", "graph:nog": that core without the physical terms
     conv_width: int = 48     # conv: hidden channels of the residual CNN
     conv_blocks: int = 4     # conv: residual blocks
 
@@ -64,7 +65,8 @@ class GraphCoreConfig:
 def core_kinds(cfg: GraphCoreConfig) -> list:
     """The network kind of every core of the cover."""
     kinds = [k.strip() for k in cfg.kinds.split(",")] if cfg.kinds else [cfg.net] * cfg.cores
-    assert len(kinds) == cfg.cores and all(k in ("graph", "conv") for k in kinds), f"kinds {cfg.kinds!r}"
+    ok = all(k.removesuffix(":nog") in ("graph", "conv") for k in kinds)
+    assert len(kinds) == cfg.cores and ok, f"kinds {cfg.kinds!r}"
     return kinds
 
 
@@ -224,8 +226,10 @@ class GraphTendencyCore(nn.Module):
     def __init__(self, cfg: GraphCoreConfig, terms: PhysicalTerms, inc_dyn: torch.Tensor, static: torch.Tensor,
                  kind: Optional[str] = None):
         super().__init__()
-        self.cfg, self.terms = cfg, terms
-        self.kind = kind or cfg.net
+        kind = kind or cfg.net
+        if kind.endswith(":nog"):  # this core of a cover runs without the physical terms
+            cfg, kind = replace(cfg, gterms=False), kind.removesuffix(":nog")
+        self.cfg, self.terms, self.kind = cfg, terms, kind
         self.net = ConvTendencyNet(cfg) if self.kind == "conv" else GraphTendencyNet(cfg)
         keep = torch.ones(contract.N_DYNAMIC)
         keep[TISR_DYN] = 0

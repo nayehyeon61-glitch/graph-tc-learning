@@ -212,6 +212,15 @@ def test_cover_of_two_kinds_of_worlds():
     twin.load_state_dict(cover.state_dict())
     with torch.no_grad():
         assert torch.allclose(twin.rollout(x, doy, 2, noise=False), cover.rollout(x, doy, 2, noise=False), atol=1e-6)
+    # "conv:nog": that core alone runs without the physical terms; it is the same world as a single core trained so
+    nog = make_cover(2, kinds="conv,conv:nog", conv_width=16, conv_blocks=2, kalman=True)
+    assert nog.cores[0].cfg.gterms and not nog.cores[1].cfg.gterms and nog.cfg.gterms
+    torch.nn.init.normal_(nog.cores[1].net.head.weight, std=0.3)
+    single = GraphTendencyCore(GraphCoreConfig(net="conv", gterms=False, conv_width=16, conv_blocks=2), terms(),
+                               torch.ones(66) * 0.3, torch.zeros(4, H, W))
+    single.load_state_dict(nog.cores[1].state_dict())
+    with torch.no_grad():
+        assert torch.allclose(single.step(x, doy, None), nog.cores[1].step(x, doy, None), atol=1e-6)
 
 
 def test_score_terms_add_up_to_the_squared_error():
