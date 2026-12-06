@@ -7,6 +7,8 @@ Tendency core를 graph로 만드는 연구 코드입니다. 두 층으로 되어
    적분합니다.
 2. **core들의 cover**: 이런 core K개가 각자 가능 세계 하나를 내고, 예측 세계는 그 cover에서 학습된 가중치로 조립합니다.
    core들과 core 사이의 graph를 동시에 학습합니다 (double core의 일반화).
+3. **종류가 다른 세계**: 가능 세계를 굴리는 망은 graph 망일 수도, 기존 tendency core의 망(`--net conv`)일 수도 있습니다.
+   종류가 다른 세계들을 core 사이의 graph(Kalman graph)가 잇습니다.
 
 기존 core: [physical_guide_flowmatching `claude/project-thread-yifll4`](https://github.com/nayehyeon61-glitch/physical_guide_flowmatching/tree/claude/project-thread-yifll4)
 (`pgcfm/dyncore.py` DynCore, `pgcfm/kai_tend.py`, `docs/kai_tendency.md`). 이 저장소는 그 core의 물리 연산자와
@@ -30,6 +32,22 @@ Tendency core를 graph로 만드는 연구 코드입니다. 두 층으로 되어
 msl↔z1000, tcwv↔하층 q, tisr → t2m, skt, t1000). prior는 시작점일 뿐이고 학습이 edge를 바꿉니다.
 `--graph prior`는 prior edge만 허용하는 대조, `--no-gterms`는 물리항 node 입력을 0으로 두는 대조입니다.
 
+## Tendency core 세계 (`--net conv`)
+
+core의 망을 기존 tendency core의 것으로 둡니다 (`gtc/model.py` `ConvTendencyNet`; `pgcfm/dyncore.py` DynCore의 trunk).
+나머지(물리항 96개, 문맥, 하루 증분 단위의 출력, Heun 1 step = 1일, 학습 방식)는 graph core와 같으므로 cover 안에서
+graph core와 같은 자리에 들어갑니다.
+
+| 부분 | 내용 |
+| --- | --- |
+| 입력 | 상태 66채널 + 물리항 96채널 + 문맥 6채널을 그대로 입력 채널로 (168채널) |
+| trunk | residual block `--conv-blocks`개(기본 4): 3×3 conv 두 번, GroupNorm(1), LeakyReLU(0.3), 경도 주기, 위도 반사. 폭 `--conv-width`(기본 48) |
+| 출력 | 0에서 시작하는 1×1 head → 하루 경향 |
+| graph 망과의 차이 | 모든 출력이 모든 입력을 자기 stencil로 읽습니다(graph 없음, 변수 사이 가중치 공유 없음). 매개변수 23만 개(graph 망 폭 8은 1.4만 개)인데 계산은 10배쯤 가볍습니다. CPU에서 3000 iteration(batch 8)이 32분입니다 |
+
+`--no-gterms`는 물리항 없이(입력 0), `--curriculum 1 2 4 8`은 8일 rollout까지 학습합니다. 둘 다 종류가 다른 세계를
+만드는 데 씁니다.
+
 ## Core 여러 개: 가능 세계의 cover (`--cores K`)
 
 double core(따로 학습한 core 둘을 채널별 가중치로 섞고 되먹임)는 이미 "core가 node, 혼합 가중치가 edge"인 graph입니다.
@@ -52,6 +70,10 @@ double core(따로 학습한 core 둘을 채널별 가중치로 섞고 되먹임
   가능 세계들의 평균 rollout 오차. 뒤의 항은 각 core가 혼자서도 성립하는 세계로 남게 합니다.
 - **cover 지표.** 채점은 예측 세계, 각 core의 세계(`이름/core<k>`), 그리고 `cover`(실제 값이 K개 세계의 범위 안에 있는
   점의 면적 가중 비율, 선행별)를 냅니다.
+- **종류가 다른 세계 (`--kinds`).** core마다 망을 정합니다: `--kinds conv,graph`, `--kinds conv,conv,conv:nog,conv`
+  (`:nog`는 그 core만 물리항 없이). `--init-cores a/core.pt b/core.pt …`는 따로 학습한 core를 차례로 넣고(`경로:k`는
+  cover의 core k), `--freeze-cores`는 core를 고정하고 core 사이의 graph만 학습합니다. 따로 학습한 세계는 서로 다른
+  세계로 남고, 함께 처음부터 학습한 같은 종류의 세계는 거의 같은 세계가 됩니다(결과 문서).
 
 ## Noise의 Kalman graph (`--cores K --kalman`)
 
@@ -145,11 +167,22 @@ core k는 자기가 읽는 세계들만 동화하고(그 세계들에 대한 BLU
 차수의 무작위 graph와의 비교(small-world 여부, 15.1절), modularity 최대화로 찾은 community(11.8절)와 변수별, 고도별
 분할의 modularity와 assortativity(7.13절).
 
+## 따로 굴린 세계의 혼합 (`scripts/blend_worlds.py`, `gtc/blend.py`)
+
+cover에서는 세계들이 매일 message를 주고받습니다. 혼합(blend)은 아무것도 주고받지 않는 경우(C = 단위행렬)입니다: core마다
+자기 예측을 따로 굴리고, 검증 연도(2016)에서 세계들의 오차 공분산을 선행 × V 단계 × 채널별로 재서 Kalman graph와 같은
+BLUE 가중치로 섞습니다. 학습이 없어 빠르므로, 어떤 종류의 세계가 다른 세계에 없는 정보를 가졌는지를 cover를 학습하기
+전에 봅니다. `clim`을 세계로 넣을 수 있습니다(기후값 세계: 정보가 없는 세계. 그 가중치는 예측 세계를 해상도 단계별로
+약하게 할 뿐이므로 이득은 주로 진폭 비용입니다).
+
 ## 자료와 평가 (기존 core와 같은 계약)
 
 - ERA5 5.625° (WeatherBench2 64×32, 극 없음), 00/06/12/18 UTC 일평균, 67채널, skt := t2m, tisr 계산값
 - 학습 2012~2015 (4년), 검증 2016, 시험 2017 (IC 3일 간격 119개, 선행 1~10일)
 - nRMSE = 65채널 평균 RMSE/std, ACC는 학습 기간 일 기후값(31일 평활) 기준
+- 장기의 기준(기존 문서 3절): 활동도 a(예측 이상장의 진폭 / 실제 진폭)와 오차의 분해 MSE = 편향² + s_o²(1 − r²) +
+  s_o²(a − r)². 둘째가 **정보 항**(상관이 올라야만 줄어듦), 셋째가 **진폭 비용**(장이 약해지면 줄어듦)입니다
+  (`gtc/scores.py`). `scripts/compare_scores.py`는 두 arm의 nRMSE 이득을 이 항들의 기여로 정확히 나눕니다.
 
 ## 실행
 
@@ -166,6 +199,19 @@ DEVICE=cpu WIDTH=8 BATCH=2 ITERS=1500 EXTRA="--compile --ckpt" ARMS=gtc bash scr
 `scripts/export_graph.py runs/gtc/core.pt` (edge 목록, 그룹별 가중치, 그림), `scripts/analyze_graph.py runs/gtc/core.pt`
 (complex network 지표).
 
+```bash
+# tendency core 세계 (CPU 32분), 종류가 다른 세계의 cover, 따로 굴린 세계의 혼합, 이득의 분해
+python scripts/train.py --net conv --batch 8 --out runs/tc_conv
+python scripts/train.py --cores 2 --kinds conv,graph --kalman --vnet 2 --width 8 \
+    --init-cores runs/tc_conv/core.pt runs/gtc/core.pt --freeze-cores --curriculum 2 4 6 8 --iters 240 \
+    --cover-lr 5e-2 --batch 2 --ckpt-day --out runs/cover_tg
+python scripts/blend_worlds.py --stats runs/tc_conv/stats.npz --out runs/blend \
+    --cores T=runs/tc_conv/core.pt G=runs/gtc/core.pt --blends T+G T+clim
+python scripts/compare_scores.py --stats runs/tc_conv/stats.npz T=runs/blend/score.json T+G=runs/blend/score.json
+```
+
+`--ckpt-day`는 gradient checkpoint를 core와 날 단위로 둡니다(core가 많은 cover의 긴 rollout이 15 GB 안에 들어감).
+
 ## 결과
 
 [docs/results_4y_cpu.md](docs/results_4y_cpu.md)
@@ -175,7 +221,9 @@ DEVICE=cpu WIDTH=8 BATCH=2 ITERS=1500 EXTRA="--compile --ckpt" ARMS=gtc bash scr
 | 경로 | 내용 |
 | --- | --- |
 | `gtc/graph.py` | node 목록, 물리 prior, 학습되는 feature matrix와 adjacency (`CoreGraph`) |
-| `gtc/model.py` | `CoreGraphConv` (PyG), 처리층, `GraphTendencyNet`, solver를 포함한 `GraphTendencyCore`, core K개의 cover `CoverTendencyCore` |
+| `gtc/model.py` | `CoreGraphConv` (PyG), 처리층, `GraphTendencyNet`, tendency core의 망 `ConvTendencyNet`, solver를 포함한 `GraphTendencyCore`, core K개의 cover `CoverTendencyCore` |
+| `gtc/scores.py` | 예측별 점수: MSE, ACC, 활동도, 편향 / 정보 항 / 진폭 비용, 두 arm의 이득 분해 |
+| `gtc/blend.py` | 따로 굴린 세계들의 오차 공분산, BLUE 가중치, 혼합 |
 | `gtc/kalman.py` | noise의 Kalman graph: 세계들의 오차 공분산 일정, BLUE 가중치, gain, 섞는 noise의 분산, 오차 우도 |
 | `gtc/vnet.py` | 세계들의 V: 구면조화 절단으로 나눈 해상도 단계, 무작위 저해상 세계(noise) |
 | `gtc/corenet.py` | core 사이의 network: 위상(complete, ring, smallworld, star), 동기화 배율 |
@@ -184,5 +232,5 @@ DEVICE=cpu WIDTH=8 BATCH=2 ITERS=1500 EXTRA="--compile --ckpt" ARMS=gtc bash scr
 | `gtc/physics/`, `gtc/contract.py` | physical_guide_flowmatching `8e97844`의 `pgcfm/physics/{grid,primitive}.py`, `pgcfm/contract.py` 복사본 (수정 없음) |
 | `gtc/data.py` | WeatherBench2 내려받기, 일평균, 통계(평균, 표준편차, 증분, 기후값) |
 | `gtc/experiment.py` | 학습과 채점이 공유하는 준비 |
-| `scripts/` | 내려받기, 학습, 채점, graph 내보내기, 전체 실행 |
-| `tests/` | 메시지 전달(희소 경로 = edge 경로), graph, 물리항 합 = 원시방정식 경향, 지속성 시작, 학습, cover(예측 세계 = S 가중합, C = 단위행렬이면 blend, 균등이면 loop, 모든 부분에 gradient), Kalman graph(BLUE, 우도의 최솟값 = 오차 공분산, 누가 무엇으로 학습되는가, 같은 오차의 세계는 같은 가중치), 세계들의 V(단계의 합 = 세계, 직교, 같은 S와 C면 격자 cover, noise는 하단 단계에만 있고 필터가 그 분산을 셈), core network(complete = network 없음, ring에서는 읽는 세계만 동화, 차이 모드의 성장률 = a(1 − gλ), 지름길이 λ₂를 올림), network 지표(작은 graph의 정답) |
+| `scripts/` | 내려받기, 학습, 채점, graph 내보내기, 세계의 혼합(`blend_worlds.py`), 이득 분해(`compare_scores.py`), 전체 실행 |
+| `tests/` | 메시지 전달(희소 경로 = edge 경로), graph, 물리항 합 = 원시방정식 경향, 지속성 시작, 학습, cover(예측 세계 = S 가중합, C = 단위행렬이면 blend, 균등이면 loop, 모든 부분에 gradient), Kalman graph(BLUE, 우도의 최솟값 = 오차 공분산, 누가 무엇으로 학습되는가, 같은 오차의 세계는 같은 가중치), 세계들의 V(단계의 합 = 세계, 직교, 같은 S와 C면 격자 cover, noise는 하단 단계에만 있고 필터가 그 분산을 셈), core network(complete = network 없음, ring에서는 읽는 세계만 동화, 차이 모드의 성장률 = a(1 − gλ), 지름길이 λ₂를 올림), network 지표(작은 graph의 정답), tendency core 세계(지속성 시작, 학습), 종류가 다른 세계의 cover, 점수의 항(합 = MSE, a = r이면 진폭 비용 0, 이득 분해의 합 = 전체), 혼합(단계마다 더 나은 세계를 고름) |
