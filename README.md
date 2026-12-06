@@ -14,6 +14,10 @@ Tendency core를 graph로 만드는 연구 코드입니다. 두 층으로 되어
 (`pgcfm/dyncore.py` DynCore, `pgcfm/kai_tend.py`, `docs/kai_tendency.md`). 이 저장소는 그 core의 물리 연산자와
 실험 계약(자료, 분할, 지표)을 그대로 가져오고, 망만 GNN으로 바꿉니다.
 
+학습 파이프라인 도식: 하루의 구조, 출력과 혼합, 학습 순서와 고정 대상 (`docs/figures/draw_pipeline.py`로 다시 그림).
+
+![학습 파이프라인](docs/figures/pipeline.png)
+
 ## Core 하나의 구조
 
 | 부분 | 내용 |
